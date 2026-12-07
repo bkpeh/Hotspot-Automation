@@ -72,7 +72,7 @@ export default function App() {
   });
 
   // Code Explorer & Install State
-  const [selectedFileId, setSelectedFileId] = useState<string>(ANDROID_PROJECT_FILES[2].id); // MainActivity.kt default
+  const [selectedFileId, setSelectedFileId] = useState<string>('readme'); // README.md default
   const [copiedFileId, setCopiedFileId] = useState<string | null>(null);
   const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');

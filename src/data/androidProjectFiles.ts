@@ -1,3 +1,5 @@
+import readmeRaw from '../../android-app/README.md?raw';
+import gitignoreRaw from '../../android-app/.gitignore?raw';
 import settingsGradleRaw from '../../android-app/settings.gradle.kts?raw';
 import rootGradleRaw from '../../android-app/build.gradle.kts?raw';
 import gradlePropsRaw from '../../android-app/gradle.properties?raw';
@@ -32,6 +34,16 @@ export interface ProjectSourceFile {
 
 export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
   {
+    id: 'readme',
+    filename: 'README.md',
+    relativePath: 'README.md',
+    language: 'markdown',
+    layer: 'GitHub Repository README',
+    summary: 'Complete GitHub documentation with git push commands, GitHub Actions cloud APK instructions, architecture overview, and permission guide.',
+    content: readmeRaw,
+    featuredInTabs: true,
+  },
+  {
     id: 'manifest',
     filename: 'AndroidManifest.xml',
     relativePath: 'app/src/main/AndroidManifest.xml',
@@ -40,6 +52,16 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     summary: 'Declares BLUETOOTH_CONNECT, FOREGROUND_SERVICE_CONNECTED_DEVICE, WRITE_SETTINGS, TETHER_PRIVILEGED, and BluetoothMonitorService.',
     content: manifestRaw,
     featuredInTabs: true,
+  },
+  {
+    id: 'gitignore',
+    filename: '.gitignore',
+    relativePath: '.gitignore',
+    language: 'properties',
+    layer: 'Git Configuration',
+    summary: 'Standard Android Studio and Gradle .gitignore for clean GitHub repository commits.',
+    content: gitignoreRaw,
+    featuredInTabs: false,
   },
   {
     id: 'app-gradle',
