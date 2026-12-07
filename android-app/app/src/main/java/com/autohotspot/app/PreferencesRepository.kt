@@ -1,0 +1,108 @@
+package com.autohotspot.app
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import java.io.IOException
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "autohotspot_preferences"
+)
+
+/**
+ * Immutable snapshot of user settings and live runtime state persisted via Jetpack DataStore.
+ */
+data class AutoHotspotPreferences(
+    val isAutomationEnabled: Boolean = false,
+    val targetDeviceName: String = "",
+    val targetDeviceAddress: String = "",
+    val disconnectDebounceSeconds: Long = 5L,
+    val wasEnabledByAutomation: Boolean = false,
+    val setupBannerDismissed: Boolean = false
+)
+
+/**
+ * Repository managing persistent storage for target Bluetooth device selection,
+ * automation master switch, configurable disconnect debounce delay, and the
+ * manual override guard flag ([wasEnabledByAutomation]).
+ */
+class PreferencesRepository(private val context: Context) {
+
+    private object Keys {
+        val AUTOMATION_ENABLED = booleanPreferencesKey("automation_enabled")
+        val TARGET_DEVICE_NAME = stringPreferencesKey("target_device_name")
+        val TARGET_DEVICE_ADDRESS = stringPreferencesKey("target_device_address")
+        val DISCONNECT_DEBOUNCE_SECONDS = longPreferencesKey("disconnect_debounce_seconds")
+        val WAS_ENABLED_BY_AUTOMATION = booleanPreferencesKey("was_enabled_by_automation")
+        val SETUP_BANNER_DISMISSED = booleanPreferencesKey("setup_banner_dismissed")
+    }
+
+    val preferencesFlow: Flow<AutoHotspotPreferences> = context.dataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { prefs ->
+            AutoHotspotPreferences(
+                isAutomationEnabled = prefs[Keys.AUTOMATION_ENABLED] ?: false,
+                targetDeviceName = prefs[Keys.TARGET_DEVICE_NAME] ?: "",
+                targetDeviceAddress = prefs[Keys.TARGET_DEVICE_ADDRESS] ?: "",
+                disconnectDebounceSeconds = prefs[Keys.DISCONNECT_DEBOUNCE_SECONDS] ?: 5L,
+                wasEnabledByAutomation = prefs[Keys.WAS_ENABLED_BY_AUTOMATION] ?: false,
+                setupBannerDismissed = prefs[Keys.SETUP_BANNER_DISMISSED] ?: false
+            )
+        }
+
+    suspend fun getSnapshot(): AutoHotspotPreferences = preferencesFlow.first()
+
+    suspend fun setAutomationEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.AUTOMATION_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setTargetDevice(name: String, macAddress: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.TARGET_DEVICE_NAME] = name
+            prefs[Keys.TARGET_DEVICE_ADDRESS] = macAddress
+        }
+    }
+
+    suspend fun setDisconnectDebounceSeconds(seconds: Long) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.DISCONNECT_DEBOUNCE_SECONDS] = seconds.coerceIn(1L, 60L)
+        }
+    }
+
+    /**
+     * Manual Override Guard persistence:
+     * Tracks whether AutoHotspot itself turned ON the Mobile Hotspot during the current
+     * Bluetooth session. If the user manually turned ON the hotspot while the target
+     * Bluetooth device was disconnected, [wasEnabledByAutomation] remains false, ensuring
+     * a subsequent disconnect or state check never force-disables the user's manual hotspot.
+     */
+    suspend fun setWasEnabledByAutomation(enabledByAuto: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.WAS_ENABLED_BY_AUTOMATION] = enabledByAuto
+        }
+    }
+
+    suspend fun setSetupBannerDismissed(dismissed: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.SETUP_BANNER_DISMISSED] = dismissed
+        }
+    }
+}

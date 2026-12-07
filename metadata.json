@@ -1,0 +1,6 @@
+{
+  "name": "AutoHotspot — Android Kotlin & Compose Studio",
+  "description": "Production-ready Android Kotlin & Jetpack Compose (Material 3) application that automatically toggles Mobile Hotspot based on a target Bluetooth device connection, with interactive simulator and complete source files.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
