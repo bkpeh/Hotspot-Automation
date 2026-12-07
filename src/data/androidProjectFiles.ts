@@ -1,5 +1,4 @@
 import readmeRaw from '../../android-app/README.md?raw';
-import gitignoreRaw from '../../android-app/.gitignore?raw';
 import settingsGradleRaw from '../../android-app/settings.gradle.kts?raw';
 import rootGradleRaw from '../../android-app/build.gradle.kts?raw';
 import gradlePropsRaw from '../../android-app/gradle.properties?raw';
@@ -18,8 +17,57 @@ import monitorServiceRaw from '../../android-app/app/src/main/java/com/autohotsp
 import bootReceiverRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BootCompletedReceiver.kt?raw';
 import mainViewModelRaw from '../../android-app/app/src/main/java/com/autohotspot/app/MainViewModel.kt?raw';
 import mainActivityRaw from '../../android-app/app/src/main/java/com/autohotspot/app/MainActivity.kt?raw';
-import githubWorkflowRaw from '../../android-app/.github/workflows/build-apk.yml?raw';
 import setupGuideRaw from '../../android-app/SETUP_GUIDE.md?raw';
+
+const gitignoreRaw = `*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+local.properties
+app/build/
+`;
+
+const githubWorkflowRaw = `name: Build Installable Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Compile Debug APK (Directly Installable on Android)
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload AutoHotspot-debug.apk Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoHotspot-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+`;
 
 export interface ProjectSourceFile {
   id: string;
