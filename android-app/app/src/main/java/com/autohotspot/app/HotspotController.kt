@@ -314,7 +314,7 @@ class HotspotController(private val context: Context) {
         if (!hasWriteSettingsPermission() && !builtInActive && !hasShizukuPermission()) {
             return HotspotResult.PermissionRequired(
                 missingPermission = "Built-In Hotspot Engine",
-                instructions = "Tap 'Pair via Wireless Debugging' in the Built-In Hotspot Engine card above to enable native UID 2000 hotspot control on Xiaomi 13 Ultra.",
+                instructions = "Tap 'Pair via Wireless Debugging' in the Built-In Hotspot Engine card above to enable native UID 2000 hotspot control on this device.",
                 stageTrace = trace
             )
         }
@@ -1115,15 +1115,24 @@ class HotspotController(private val context: Context) {
         val isXiaomi = SecurityValidator.isXiaomiHyperOsDevice()
         val shizukuRunning = isShizukuRunning()
         val builtInActive = isBuiltInDaemonActive()
+        val deviceLabel = if (isXiaomi) {
+            "${Build.MODEL} (Xiaomi HyperOS/MIUI)"
+        } else {
+            "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})"
+        }
 
         val reason = when {
             builtInActive ->
-                "Built-In Engine responded but HyperOS kept hotspot unchanged (${throwable.message ?: throwable.javaClass.simpleName}). " +
-                    "Verify 'USB debugging (Security settings)' is enabled in Developer Options."
+                if (isXiaomi) {
+                    "Built-In Engine responded but HyperOS kept hotspot unchanged (${throwable.message ?: throwable.javaClass.simpleName}). " +
+                        "Verify 'USB debugging (Security settings)' is enabled in Developer Options."
+                } else {
+                    "Built-In Engine responded but hotspot state remained unchanged (${throwable.message ?: throwable.javaClass.simpleName})."
+                }
             shizukuRunning && !hasShizukuPermission() ->
                 "Start the Built-In Hotspot Engine above (no external app needed), or tap 'Authorize Shizuku' to use your running Shizuku service."
             else ->
-                "Xiaomi 13 Ultra (HyperOS) blocked unprivileged tethering (Error 14: TETHER_PRIVILEGED). " +
+                "$deviceLabel blocked unprivileged tethering (Error 14: TETHER_PRIVILEGED). " +
                     "Tap 'Pair via Wireless Debugging' (or 'Start Engine Now') in the Built-In Hotspot Engine card above."
         }
 

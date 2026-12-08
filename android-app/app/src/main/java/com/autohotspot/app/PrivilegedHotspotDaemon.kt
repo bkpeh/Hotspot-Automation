@@ -230,9 +230,10 @@ object PrivilegedHotspotDaemon {
     }
 
     /**
-     * Executes Wi-Fi Tethering ON/OFF directly from UID 2000 (`com.android.shell`) via:
-     *  1. `ITetheringConnector.startTethering` / `stopTethering` (Android 11–15 Mainline Tethering)
+     * Executes Wi-Fi Tethering ON/OFF directly from UID 2000 (`com.android.shell`) across all Android 10–15 OEMs via:
+     *  1. `ITetheringConnector.startTethering` / `stopTethering` (Android 11–15 Mainline Tethering: Pixel, Samsung, Xiaomi, OnePlus, etc.)
      *  2. `IWifiManager.startTetheredHotspot` / `startSoftAp` / `stopSoftAp` fallback
+     *  3. `IConnectivityManager.startTethering` / `stopTethering` fallback (Android 10 & custom OEM stacks)
      */
     private fun executeToggleHotspot(enable: Boolean, callerPkg: String): String {
         val errors = mutableListOf<String>()
@@ -244,6 +245,10 @@ object PrivilegedHotspotDaemon {
         // Path B: IWifiManager direct Binder IPC
         val wifiResult = invokeIWifiManager(enable, callerPkg, errors)
         if (wifiResult != null) return wifiResult
+
+        // Path C: IConnectivityManager direct Binder IPC (Android 10 & OEM fallback)
+        val connectivityResult = invokeIConnectivityManager(enable, callerPkg, errors)
+        if (connectivityResult != null) return connectivityResult
 
         val detail = errors.joinToString("; ").ifBlank { "state=${getWifiApStateViaBinder()}" }
         return "ERR:$detail"
@@ -472,6 +477,89 @@ object PrivilegedHotspotDaemon {
             null
         } catch (e: Throwable) {
             errors.add("IWifiManager:${(e.cause ?: e).javaClass.simpleName}")
+            null
+        }
+    }
+
+    private fun invokeIConnectivityManager(
+        enable: Boolean,
+        callerPkg: String,
+        errors: MutableList<String>
+    ): String? {
+        return try {
+            val rawConn = getSystemServiceBinder("connectivity") ?: return null
+            val stubClass = Class.forName("android.net.IConnectivityManager\$Stub")
+            val asInterface = HiddenApiBypass.getDeclaredMethod(stubClass, "asInterface", IBinder::class.java)
+            val iConnManager = asInterface.invoke(null, rawConn)
+            val methods = HiddenApiBypass.getDeclaredMethods(iConnManager.javaClass)
+                .filterIsInstance<Method>()
+
+            if (enable) {
+                for (method in methods.filter { it.name == "startTethering" }) {
+                    val params = method.parameterTypes
+                    val callArgs = arrayOfNulls<Any?>(params.size)
+                    var strIndex = 0
+                    var valid = true
+                    for (i in params.indices) {
+                        val p = params[i]
+                        callArgs[i] = when {
+                            p == Int::class.javaPrimitiveType -> TETHERING_WIFI
+                            p == Boolean::class.javaPrimitiveType -> false
+                            p == String::class.java -> {
+                                strIndex++
+                                if (strIndex == 1) callerPkg else null
+                            }
+                            p.name == "android.os.ResultReceiver" -> null
+                            else -> {
+                                valid = false
+                                null
+                            }
+                        }
+                    }
+                    if (!valid) continue
+                    method.isAccessible = true
+                    val invoked = runCatching {
+                        method.invoke(iConnManager, *callArgs)
+                        true
+                    }.getOrDefault(false)
+                    if (invoked && waitForApHardwareState(targetEnabled = true, timeoutMs = 2_400L)) {
+                        return "OK:IConnectivityManager.startTethering"
+                    }
+                }
+            } else {
+                for (method in methods.filter { it.name == "stopTethering" }) {
+                    val params = method.parameterTypes
+                    val callArgs = arrayOfNulls<Any?>(params.size)
+                    var strIndex = 0
+                    var valid = true
+                    for (i in params.indices) {
+                        val p = params[i]
+                        callArgs[i] = when {
+                            p == Int::class.javaPrimitiveType -> TETHERING_WIFI
+                            p == String::class.java -> {
+                                strIndex++
+                                if (strIndex == 1) callerPkg else null
+                            }
+                            else -> {
+                                valid = false
+                                null
+                            }
+                        }
+                    }
+                    if (!valid) continue
+                    method.isAccessible = true
+                    val invoked = runCatching {
+                        method.invoke(iConnManager, *callArgs)
+                        true
+                    }.getOrDefault(false)
+                    if (invoked && waitForApHardwareState(targetEnabled = false, timeoutMs = 2_200L)) {
+                        return "OK:IConnectivityManager.stopTethering"
+                    }
+                }
+            }
+            null
+        } catch (e: Throwable) {
+            errors.add("IConnectivityManager:${(e.cause ?: e).javaClass.simpleName}")
             null
         }
     }
