@@ -12,10 +12,7 @@ import android.util.Log
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.bouncycastle.asn1.x500.X500Name
-import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
-import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
-import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import org.bouncycastle.x509.X509V3CertificateGenerator
 import org.conscrypt.Conscrypt
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -39,6 +36,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import javax.security.auth.x500.X500Principal
 
 /**
  * Built-In Wireless Debugging (ADB-over-TLS + SPAKE2+) Client & Local UID 2000 Daemon Manager.
@@ -184,17 +182,19 @@ object BuiltInAdbManager {
         val now = System.currentTimeMillis()
         val notBefore = Date(now - 86_400_000L)
         val notAfter = Date(now + 10L * 365L * 86_400_000L)
-        val subject = X500Name("CN=AutoHotspot Local ADB")
-        val certBuilder = JcaX509v3CertificateBuilder(
-            subject,
-            BigInteger.valueOf(now),
-            notBefore,
-            notAfter,
-            subject,
-            keyPair.public
-        )
-        val signer = JcaContentSignerBuilder("SHA256withRSA").build(keyPair.private)
-        val x509Cert = JcaX509CertificateConverter().getCertificate(certBuilder.build(signer))
+        val principal = X500Principal("CN=AutoHotspot Local ADB")
+        @Suppress("DEPRECATION")
+        val certGen = X509V3CertificateGenerator().apply {
+            setSerialNumber(BigInteger.valueOf(now))
+            setIssuerDN(principal)
+            setNotBefore(notBefore)
+            setNotAfter(notAfter)
+            setSubjectDN(principal)
+            setPublicKey(keyPair.public)
+            setSignatureAlgorithm("SHA256WithRSAEncryption")
+        }
+        @Suppress("DEPRECATION")
+        val x509Cert = certGen.generate(keyPair.private)
 
         encryptAndWritePrivateKey(appCtx, keyPair.private.encoded)
         certFile.writeBytes(x509Cert.encoded)

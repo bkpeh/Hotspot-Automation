@@ -116,8 +116,7 @@ dependencies {
     // Built-In Wireless Debugging (ADB-over-TLS + SPAKE2+ Pairing) Engine — Primary for Xiaomi 13 Ultra HyperOS
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
     implementation("org.conscrypt:conscrypt-android:2.5.3")
-    implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    implementation("org.bouncycastle:bcprov-jdk15to18:1.81")
 
     // Optional External Shizuku API Fallback (Stage 2)
     implementation("dev.rikka.shizuku:api:13.1.5")
@@ -125,4 +124,9 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+configurations.all {
+    exclude(group = "org.bouncycastle", module = "bcprov-jdk18on")
+    exclude(group = "org.bouncycastle", module = "bcpkix-jdk18on")
 }
