@@ -17,12 +17,14 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 
 data class PairedBluetoothDevice(
@@ -33,7 +35,7 @@ data class PairedBluetoothDevice(
 enum class MissingRequirement {
     BLUETOOTH_CONNECT,
     POST_NOTIFICATIONS,
-    SHIZUKU_PRIVILEGE,
+    XIAOMI_HYPEROS_ENGINE,
     WRITE_SETTINGS,
     BATTERY_OPTIMIZATION
 }
@@ -46,25 +48,26 @@ data class AutoHotspotUiState(
     val pairedDevices: List<PairedBluetoothDevice> = emptyList(),
     val isTargetBluetoothConnected: Boolean = false,
     val isHotspotActive: Boolean = false,
+    val isTestingHotspot: Boolean = false,
     val activeDebounceRemainingSec: Int? = null,
     val manualOverrideProtected: Boolean = false,
     val activeEngine: String = "Idle",
     val lastEventMessage: String = "Ready",
+    val stageTrace: List<String> = emptyList(),
     val isXiaomiHyperOs: Boolean = SecurityValidator.isXiaomiHyperOsDevice(),
     val isShizukuRunning: Boolean = false,
     val isShizukuAuthorized: Boolean = false,
+    val isAccessibilityHelperEnabled: Boolean = false,
     val missingRequirements: List<MissingRequirement> = emptyList(),
     val isSetupBannerDismissed: Boolean = false
 )
 
 /**
  * Clean MVVM ViewModel coordinating:
- *  - Automatic real-time detection of newly paired/unpaired Bluetooth devices via
- *    `BluetoothDevice.ACTION_BOND_STATE_CHANGED` & `BluetoothAdapter.ACTION_STATE_CHANGED`
+ *  - Automatic real-time detection of newly paired/unpaired Bluetooth devices
  *  - Paired Bluetooth devices list (`BluetoothAdapter.bondedDevices`) with OWASP A03 sanitization
- *  - Persistent user preferences via [PreferencesRepository]
- *  - Live connection & hotspot telemetry from [BluetoothMonitorService]
- *  - Xiaomi 13 Ultra (HyperOS) Shizuku & runtime permission diagnostics
+ *  - Direct background execution of "Test Hotspot ON / OFF" with stage-by-stage hardware verification
+ *  - Xiaomi 13 Ultra (HyperOS) Shizuku Binder IPC & Rootless Accessibility Auto-Toggler diagnostics
  */
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -74,6 +77,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pairedDevices = MutableStateFlow<List<PairedBluetoothDevice>>(emptyList())
     private val _missingRequirements = MutableStateFlow<List<MissingRequirement>>(emptyList())
+    private val _isTestingHotspot = MutableStateFlow(false)
 
     private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
         if (grantResult == PackageManager.PERMISSION_GRANTED) {
@@ -81,11 +85,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * Automatically detects when a new Bluetooth device is paired/unpaired (`ACTION_BOND_STATE_CHANGED`)
-     * or when the Bluetooth radio is toggled (`ACTION_STATE_CHANGED`).
-     * OWASP A01: Verifies action against [SecurityValidator.isTrustedBluetoothSystemAction].
-     */
     private val bondStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val action = intent.action
@@ -103,13 +102,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         preferencesRepository.preferencesFlow,
         BluetoothMonitorService.liveStatus,
         _pairedDevices,
-        _missingRequirements
-    ) { prefs, serviceStatus, paired, missing ->
-        val actualHotspotOn = if (serviceStatus.isServiceRunning) {
-            serviceStatus.isHotspotActive
-        } else {
-            hotspotController.isHotspotEnabled()
-        }
+        _missingRequirements,
+        _isTestingHotspot
+    ) { prefs, serviceStatus, paired, missing, isTesting ->
+        val actualHotspotOn = hotspotController.isHotspotEnabled()
 
         AutoHotspotUiState(
             isAutomationEnabled = prefs.isAutomationEnabled,
@@ -119,13 +115,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pairedDevices = paired,
             isTargetBluetoothConnected = serviceStatus.isTargetBluetoothConnected,
             isHotspotActive = actualHotspotOn,
+            isTestingHotspot = isTesting,
             activeDebounceRemainingSec = serviceStatus.activeDebounceRemainingSec,
             manualOverrideProtected = serviceStatus.manualOverrideProtected,
             activeEngine = serviceStatus.activeEngine,
             lastEventMessage = serviceStatus.lastEventMessage,
+            stageTrace = serviceStatus.stageTrace,
             isXiaomiHyperOs = SecurityValidator.isXiaomiHyperOsDevice(),
             isShizukuRunning = hotspotController.isShizukuRunning(),
             isShizukuAuthorized = hotspotController.hasShizukuPermission(),
+            isAccessibilityHelperEnabled = hotspotController.isAccessibilityHelperEnabled(),
             missingRequirements = missing,
             isSetupBannerDismissed = prefs.setupBannerDismissed
         )
@@ -141,9 +140,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         registerBondStateReceiver()
     }
 
-    /**
-     * OWASP A01 Hardening: Requires `Manifest.permission.BLUETOOTH` from the broadcaster.
-     */
     private fun registerBondStateReceiver() {
         val filter = IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
@@ -195,14 +191,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // 3. On Xiaomi 13 Ultra / Xiaomi HyperOS (or if Shizuku is running), check Shizuku authorization
+        // 3. Xiaomi 13 Ultra (HyperOS) & Android 13–15 Hotspot Engine check:
+        // Requires EITHER the built-in Xiaomi Auto-Toggler (AccessibilityService) OR Shizuku (UID 2000)
         val shizukuAuthorized = hotspotController.hasShizukuPermission()
-        if ((SecurityValidator.isXiaomiHyperOsDevice() || hotspotController.isShizukuRunning()) && !shizukuAuthorized) {
-            missing.add(MissingRequirement.SHIZUKU_PRIVILEGE)
+        val accessibilityEnabled = hotspotController.isAccessibilityHelperEnabled()
+        if ((SecurityValidator.isXiaomiHyperOsDevice() || Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) &&
+            !shizukuAuthorized && !accessibilityEnabled
+        ) {
+            missing.add(MissingRequirement.XIAOMI_HYPEROS_ENGINE)
         }
 
-        // 4. WRITE_SETTINGS (Required when Shizuku is not authorized)
-        if (!Settings.System.canWrite(appContext) && !shizukuAuthorized) {
+        // 4. WRITE_SETTINGS (Required when neither Shizuku nor Accessibility Helper is enabled)
+        if (!Settings.System.canWrite(appContext) && !shizukuAuthorized && !accessibilityEnabled) {
             missing.add(MissingRequirement.WRITE_SETTINGS)
         }
 
@@ -249,8 +249,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         hotspotController.requestShizukuPermission()
     }
 
+    /**
+     * Executes the 5-stage hotspot toggle directly on a background coroutine so "Test Hotspot ON"
+     * works immediately even if the Bluetooth monitoring service is paused or Bluetooth permissions
+     * are not yet granted. If blocked by Xiaomi HyperOS permissions, automatically re-opens the
+     * setup banner so the user can enable the 1-tap Xiaomi Auto-Toggler or Shizuku.
+     */
     fun testHotspotToggleNow() {
-        BluetoothMonitorService.testHotspotToggleNow(appContext)
+        if (_isTestingHotspot.value) return
+        viewModelScope.launch {
+            _isTestingHotspot.value = true
+            try {
+                val currentlyOn = hotspotController.isHotspotEnabled()
+                val result = withContext(Dispatchers.IO) {
+                    if (!currentlyOn) {
+                        hotspotController.enableHotspot(forceUserTest = true)
+                    } else {
+                        hotspotController.disableHotspot(forceUserTest = true)
+                    }
+                }
+
+                if (result is HotspotController.HotspotResult.Success) {
+                    preferencesRepository.setWasEnabledByAutomation(result.enabled)
+                } else {
+                    // Re-show setup banner if test failed due to missing Xiaomi HyperOS engine
+                    preferencesRepository.setSetupBannerDismissed(false)
+                    checkMissingRequirements()
+                }
+
+                BluetoothMonitorService.recordDiagnosticResult(
+                    result = result,
+                    currentHotspotOn = hotspotController.isHotspotEnabled()
+                )
+            } finally {
+                _isTestingHotspot.value = false
+            }
+        }
     }
 
     fun setAutomationEnabled(enabled: Boolean) {

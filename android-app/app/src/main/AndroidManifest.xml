@@ -9,6 +9,13 @@
         android:protectionLevel="signature" />
     <uses-permission android:name="com.autohotspot.app.permission.INTERNAL_CONTROL" />
 
+    <!-- Android 11+ (API 30+) Package Visibility queries so AutoHotspot can detect Shizuku & Xiaomi Settings -->
+    <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="com.android.settings" />
+        <package android:name="com.miui.securitycenter" />
+    </queries>
+
     <!-- Bluetooth Permissions (Legacy API 29-30 + Modern API 31+) -->
     <uses-permission
         android:name="android.permission.BLUETOOTH"
@@ -77,6 +84,26 @@
             android:exported="false"
             android:permission="com.autohotspot.app.permission.INTERNAL_CONTROL"
             android:foregroundServiceType="connectedDevice" />
+
+        <!--
+            Stage 5 Xiaomi 13 Ultra (HyperOS) Rootless Hotspot Auto-Toggler:
+            Allows 100% standalone, Shizuku-free hotspot toggling on Xiaomi HyperOS by
+            automatically flipping the "Portable hotspot" switch in TetherSettings.
+            Protected by system BIND_ACCESSIBILITY_SERVICE and scoped strictly to com.android.settings.
+        -->
+        <service
+            android:name=".HotspotAccessibilityService"
+            android:enabled="true"
+            android:exported="true"
+            android:label="@string/accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
 
         <!-- Boot Receiver restricted to system BOOT_COMPLETED permission (OWASP A01) -->
         <receiver

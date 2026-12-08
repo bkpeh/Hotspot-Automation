@@ -11,7 +11,8 @@ import android.os.SystemClock
  * OWASP Top 10 & Mobile Security Posture Validator for AutoHotspot.
  *
  * Enforces:
- * - A01 (Broken Access Control): Strict broadcast action allowlist & Shizuku UID verification.
+ * - A01 (Broken Access Control): Strict broadcast action allowlist, scoped AccessibilityService,
+ *   and Shizuku UID verification.
  * - A02 & A09 (Cryptographic & Logging Failures): EUI-48 MAC address redaction so vehicle identifiers
  *   are never leaked in plaintext to Android system logcat.
  * - A03 (Injection): Strict IEEE 802.3 MAC regex validation, control-character stripping on Bluetooth
@@ -33,9 +34,18 @@ object SecurityValidator {
      * Never accepts user-supplied strings or dynamic arguments (OWASP A03 Command Injection defense).
      */
     enum class PrivilegedTetherCommand(val argv: Array<String>) {
-        START_WIFI_TETHERING(arrayOf("cmd", "connectivity", "start-tethering", "wifi")),
-        STOP_WIFI_TETHERING(arrayOf("cmd", "connectivity", "stop-tethering", "wifi")),
-        ALLOW_WRITE_SETTINGS(arrayOf("appops", "set", "com.autohotspot.app", "WRITE_SETTINGS", "allow"))
+        ALLOW_WRITE_SETTINGS(arrayOf("appops", "set", "com.autohotspot.app", "WRITE_SETTINGS", "allow")),
+        ENABLE_ACCESSIBILITY_SERVICE(
+            arrayOf(
+                "settings",
+                "put",
+                "secure",
+                "enabled_accessibility_services",
+                "com.autohotspot.app/com.autohotspot.app.HotspotAccessibilityService"
+            )
+        ),
+        SET_ACCESSIBILITY_ENABLED(arrayOf("settings", "put", "secure", "accessibility_enabled", "1")),
+        STOP_WIFI_SOFTAP(arrayOf("cmd", "wifi", "stop-softap"))
     }
 
     private val TRUSTED_BLUETOOTH_ACTIONS = setOf(
@@ -87,15 +97,23 @@ object SecurityValidator {
 
     /**
      * Verifies that the remote Shizuku service UID is strictly ADB shell (2000) or root (0)
-     * before dispatching any privileged tethering command (OWASP A07).
+     * before dispatching any privileged tethering binder transaction (OWASP A07).
      */
     fun isTrustedShizukuUid(uid: Int): Boolean {
         return uid == 0 || uid == 2000
     }
 
     /**
-     * Enforces a monotonic 2.5-second cooldown between hotspot state transitions to protect against
-     * rapid Bluetooth ACL flapping or spoofed broadcast floods (OWASP A04).
+     * Returns the matching privileged package name for `AppOpsManager.checkPackage(uid, callerPkg)`
+     * when invoking Binder IPC via Shizuku (`"com.android.shell"` for UID 2000, `"android"` for UID 0).
+     */
+    fun getPrivilegedCallerPackage(shizukuUid: Int): String {
+        return if (shizukuUid == 0) "android" else "com.android.shell"
+    }
+
+    /**
+     * Enforces a monotonic 2.5-second cooldown between automated hotspot state transitions to protect
+     * against rapid Bluetooth ACL flapping or spoofed broadcast floods (OWASP A04).
      */
     fun isCooldownElapsed(lastToggleElapsedRealtimeMs: Long): Boolean {
         if (lastToggleElapsedRealtimeMs <= 0L) return true

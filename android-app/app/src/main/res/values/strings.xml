@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">AutoHotspot</string>
+    <string name="accessibility_service_label">AutoHotspot Xiaomi HyperOS Helper</string>
+    <string name="accessibility_service_description">Automatically toggles the Xiaomi HyperOS Portable Hotspot switch when your paired Tesla or car Bluetooth connects or disconnects. Only interacts with the Android Hotspot Settings screen during an active toggle event.</string>
 </resources>

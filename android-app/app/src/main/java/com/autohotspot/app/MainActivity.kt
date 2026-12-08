@@ -23,6 +23,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bluetooth
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Refresh
@@ -175,7 +178,6 @@ fun AutoHotspotScreen(
 
     Scaffold(
         topBar = {
-            // 1. Top App Bar: App title ("AutoHotspot") and subtle status badge (Active / Paused)
             TopAppBar(
                 title = {
                     Row(
@@ -204,7 +206,7 @@ fun AutoHotspotScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // 5. Conditional Setup Banner: Appears ONLY when required runtime permissions or Xiaomi Shizuku are missing
+            // Conditional Setup Banner: Appears when runtime permissions or Xiaomi HyperOS Tethering Engine is missing
             val showConditionalBanner = uiState.missingRequirements.isNotEmpty() && !uiState.isSetupBannerDismissed
             AnimatedVisibility(
                 visible = showConditionalBanner,
@@ -229,22 +231,32 @@ fun AutoHotspotScreen(
                                 }
                             )
                         },
+                        onEnableAccessibilityToggler = {
+                            openAccessibilitySettings(context)
+                        },
+                        onAuthorizeOrOpenShizuku = {
+                            if (uiState.isShizukuRunning) {
+                                onRequestShizuku()
+                            } else {
+                                openShizukuOrWriteSettings(context)
+                            }
+                        },
                         onOpenXiaomiAutostart = {
-                            openXiaomiAutostartSettings(context)
+                            openXiaomiBackgroundPopupAndAutostartSettings(context)
                         },
                         onDismiss = onDismissBanner
                     )
                 }
             }
 
-            // 2. Primary Control Card: Prominent master switch to enable or disable the automation service
+            // Primary Control Card: Master switch to enable or disable the automation service
             PrimaryControlCard(
                 isEnabled = uiState.isAutomationEnabled,
                 hasSelectedDevice = uiState.targetDeviceAddress.isNotBlank(),
                 onToggle = onToggleAutomation
             )
 
-            // 3. Target Device Selector: Clean card trigger that opens the ModalBottomSheet of paired devices
+            // Target Device Selector: Opens ModalBottomSheet of paired Bluetooth devices
             TargetDeviceSelectorCard(
                 selectedDeviceName = uiState.targetDeviceName,
                 selectedDeviceAddress = uiState.targetDeviceAddress,
@@ -254,16 +266,22 @@ fun AutoHotspotScreen(
                 }
             )
 
-            // 4. Live Status Card: Compact 2-row status readout (Target Bluetooth + Mobile Hotspot) + One-Tap Diagnostic Test
+            // Live Status Card: 2-row status readout + One-Tap Diagnostic Test + Stage Trace Log
             LiveStatusCard(
                 targetDeviceName = uiState.targetDeviceName,
                 isBluetoothConnected = uiState.isTargetBluetoothConnected,
                 isHotspotOn = uiState.isHotspotActive,
+                isTestingHotspot = uiState.isTestingHotspot,
+                isShizukuAuthorized = uiState.isShizukuAuthorized,
+                isAccessibilityEnabled = uiState.isAccessibilityHelperEnabled,
                 debounceRemainingSec = uiState.activeDebounceRemainingSec,
                 manualOverrideProtected = uiState.manualOverrideProtected,
                 debounceConfiguredSec = uiState.disconnectDebounceSeconds,
                 lastEventMessage = uiState.lastEventMessage,
-                onTestHotspotNow = onTestHotspotNow
+                stageTrace = uiState.stageTrace,
+                onTestHotspotNow = onTestHotspotNow,
+                onOpenAccessibilitySettings = { openAccessibilitySettings(context) },
+                onOpenHotspotSettings = { HotspotAccessibilityService.launchTetherSettingsScreen(context) }
             )
         }
     }
@@ -284,16 +302,8 @@ fun AutoHotspotScreen(
 
 @Composable
 private fun StatusBadge(isActive: Boolean) {
-    val containerColor = if (isActive) {
-        StatusGreenContainer
-    } else {
-        StatusRedContainer
-    }
-    val contentColor = if (isActive) {
-        StatusGreen
-    } else {
-        StatusRed
-    }
+    val containerColor = if (isActive) StatusGreenContainer else StatusRedContainer
+    val contentColor = if (isActive) StatusGreen else StatusRed
 
     Surface(
         color = containerColor,
@@ -436,16 +446,23 @@ private fun TargetDeviceSelectorCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LiveStatusCard(
     targetDeviceName: String,
     isBluetoothConnected: Boolean,
     isHotspotOn: Boolean,
+    isTestingHotspot: Boolean,
+    isShizukuAuthorized: Boolean,
+    isAccessibilityEnabled: Boolean,
     debounceRemainingSec: Int?,
     manualOverrideProtected: Boolean,
     debounceConfiguredSec: Long,
     lastEventMessage: String,
-    onTestHotspotNow: () -> Unit
+    stageTrace: List<String>,
+    onTestHotspotNow: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenHotspotSettings: () -> Unit
 ) {
     OutlinedCard(
         modifier = Modifier.fillMaxWidth(),
@@ -462,18 +479,35 @@ private fun LiveStatusCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "Live Status",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column {
+                    Text(
+                        text = "Live Status",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val engineBadge = when {
+                        isShizukuAuthorized -> "Engine: Shizuku UID 2000 Ready"
+                        isAccessibilityEnabled -> "Engine: Xiaomi Auto-Toggler Ready"
+                        else -> "Engine: Direct Reflection (Setup Recommended)"
+                    }
+                    Text(
+                        text = engineBadge,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isShizukuAuthorized || isAccessibilityEnabled) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
-                OutlinedButton(
+                Button(
                     onClick = onTestHotspotNow,
+                    enabled = !isTestingHotspot,
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
-                        text = if (isHotspotOn) "Test Turn OFF" else "Test Hotspot ON",
+                        text = when {
+                            isTestingHotspot -> "Toggling..."
+                            isHotspotOn -> "Test Turn OFF"
+                            else -> "Test Hotspot ON"
+                        },
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
@@ -572,10 +606,67 @@ private fun LiveStatusCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+
+            // Stage-by-Stage Hardware Verification Trace (shows exact stage results on Xiaomi 13 Ultra)
+            if (stageTrace.isNotEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "5-Stage Hardware Verification Trace:",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        stageTrace.forEach { line ->
+                            Text(
+                                text = "• $line",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (!isShizukuAuthorized && !isAccessibilityEnabled) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = onOpenAccessibilitySettings,
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(
+                                        text = "1-Tap: Enable Xiaomi Auto-Toggler",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenHotspotSettings,
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Open Hotspot Settings",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ConditionalSetupBanner(
     missingRequirement: MissingRequirement,
@@ -583,6 +674,8 @@ private fun ConditionalSetupBanner(
     isShizukuRunning: Boolean,
     isXiaomiHyperOs: Boolean,
     onFixRequirement: () -> Unit,
+    onEnableAccessibilityToggler: () -> Unit,
+    onAuthorizeOrOpenShizuku: () -> Unit,
     onOpenXiaomiAutostart: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -597,14 +690,13 @@ private fun ConditionalSetupBanner(
             "Android 13+ requires notification permission to display the persistent Foreground Service indicator.",
             "Allow Notifications"
         )
-        MissingRequirement.SHIZUKU_PRIVILEGE -> Triple(
-            if (isXiaomiHyperOs) "Xiaomi HyperOS: Authorize Shizuku" else "Authorize Shizuku Tethering",
-            if (isShizukuRunning) {
-                "Shizuku is running! Tap below to grant AutoHotspot UID 2000 (TETHER_PRIVILEGED) access so it can toggle the Xiaomi 13 Ultra Mobile Hotspot."
-            } else {
-                "Xiaomi 13 Ultra (HyperOS) requires TETHER_PRIVILEGED to toggle Mobile Hotspot from background. Start the free Shizuku app via Wireless Debugging, then tap below."
-            },
-            if (isShizukuRunning) "Authorize Shizuku Now" else "Open Shizuku / System Settings"
+        MissingRequirement.XIAOMI_HYPEROS_ENGINE -> Triple(
+            if (isXiaomiHyperOs) "Xiaomi 13 Ultra (HyperOS): Enable Hotspot Engine" else "Enable Android 14/15 Hotspot Engine",
+            "Xiaomi HyperOS blocks unprivileged apps from toggling the hotspot directly (Error 14: TETHER_PRIVILEGED). " +
+                "Choose ONE option below:\n" +
+                "• Option 1 (No PC / No Shizuku): Tap 'Enable Xiaomi Auto-Toggler' → turn on 'AutoHotspot Xiaomi HyperOS Helper' in Downloaded Apps / Accessibility.\n" +
+                "• Option 2 (Shizuku): If you run Shizuku via Wireless Debugging, tap 'Authorize Shizuku'.",
+            "Enable Xiaomi Auto-Toggler (No PC)"
         )
         MissingRequirement.WRITE_SETTINGS -> Triple(
             "Modify System Settings Required",
@@ -622,7 +714,7 @@ private fun ConditionalSetupBanner(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f)
+            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f)
         )
     ) {
         Column(
@@ -673,25 +765,53 @@ private fun ConditionalSetupBanner(
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
 
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
-                    onClick = onFixRequirement,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Settings,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = buttonLabel)
+                if (missingRequirement == MissingRequirement.XIAOMI_HYPEROS_ENGINE) {
+                    Button(
+                        onClick = onEnableAccessibilityToggler,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = "Enable Xiaomi Auto-Toggler (No PC)")
+                    }
+
+                    OutlinedButton(
+                        onClick = onAuthorizeOrOpenShizuku,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = if (isShizukuRunning) "Authorize Shizuku Now" else "Use Shizuku (Optional)"
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = onFixRequirement,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = buttonLabel)
+                    }
                 }
 
                 if (isXiaomiHyperOs) {
@@ -699,7 +819,7 @@ private fun ConditionalSetupBanner(
                         onClick = onOpenXiaomiAutostart,
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text(text = "Xiaomi Autostart")
+                        Text(text = "Xiaomi Background Pop-ups")
                     }
                 }
             }
@@ -840,24 +960,11 @@ private fun handlePermissionFixAction(
                 onRequestRuntimePermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
             }
         }
-        MissingRequirement.SHIZUKU_PRIVILEGE -> {
+        MissingRequirement.XIAOMI_HYPEROS_ENGINE -> {
             if (isShizukuRunning) {
                 onRequestShizuku()
             } else {
-                // Try launching Shizuku manager app if installed, otherwise open Modify System Settings
-                val shizukuLaunch = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
-                if (shizukuLaunch != null) {
-                    shizukuLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(shizukuLaunch)
-                } else {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_WRITE_SETTINGS,
-                        Uri.parse("package:${context.packageName}")
-                    ).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(intent)
-                }
+                openAccessibilitySettings(context)
             }
         }
         MissingRequirement.WRITE_SETTINGS -> {
@@ -881,26 +988,64 @@ private fun handlePermissionFixAction(
     }
 }
 
-/**
- * Opens Xiaomi HyperOS / MIUI Security Center Autostart & App Permissions screen directly.
- */
-private fun openXiaomiAutostartSettings(context: Context) {
+private fun openAccessibilitySettings(context: Context) {
     runCatching {
-        val intent = Intent().apply {
-            component = ComponentName(
-                "com.miui.securitycenter",
-                "com.miui.permcenter.autostart.AutoStartManagementActivity"
-            )
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
-    }.onFailure {
-        val fallbackIntent = Intent(
-            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+    }
+}
+
+private fun openShizukuOrWriteSettings(context: Context) {
+    val shizukuLaunch = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+    if (shizukuLaunch != null) {
+        shizukuLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(shizukuLaunch)
+    } else {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_WRITE_SETTINGS,
             Uri.parse("package:${context.packageName}")
         ).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(fallbackIntent)
+        context.startActivity(intent)
     }
+}
+
+/**
+ * Opens Xiaomi HyperOS / MIUI Security Center App Permissions Editor ("Display pop-up windows while
+ * running in the background" + Autostart).
+ */
+private fun openXiaomiBackgroundPopupAndAutostartSettings(context: Context) {
+    val miuiPermIntent = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+        setClassName(
+            "com.miui.securitycenter",
+            "com.miui.permcenter.permissions.PermissionsEditorActivity"
+        )
+        putExtra("extra_pkgname", context.packageName)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (runCatching { context.startActivity(miuiPermIntent); true }.getOrDefault(false)) {
+        return
+    }
+
+    val autostartIntent = Intent().apply {
+        component = ComponentName(
+            "com.miui.securitycenter",
+            "com.miui.permcenter.autostart.AutoStartManagementActivity"
+        )
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (runCatching { context.startActivity(autostartIntent); true }.getOrDefault(false)) {
+        return
+    }
+
+    val fallbackIntent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:${context.packageName}")
+    ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(fallbackIntent)
 }

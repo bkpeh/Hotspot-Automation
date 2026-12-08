@@ -12,8 +12,8 @@ android {
         applicationId = "com.autohotspot.app"
         minSdk = 29 // Android 10
         targetSdk = 35 // Android 15
-        versionCode = 2
-        versionName = "1.2.0"
+        versionCode = 3
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
