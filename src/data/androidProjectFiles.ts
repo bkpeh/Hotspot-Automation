@@ -53,28 +53,32 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: '17'
           distribution: 'temurin'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.9'
 
       - name: Compile Debug APK (Directly Installable on Android)
         run: gradle assembleDebug --no-daemon
 
-      - name: Upload AutoHotspot-debug.apk Artifact
-        uses: actions/upload-artifact@v4
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk AutoHotspot-debug.apk
+
+      - name: Publish APK to Releases
+        uses: softprops/action-gh-release@v3
         with:
-          name: AutoHotspot-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 30
+          tag_name: latest-apk
+          name: AutoHotspot APK
+          files: AutoHotspot-debug.apk
+          fail_on_unmatched_files: true
 `;
 
 export interface ProjectSourceFile {
