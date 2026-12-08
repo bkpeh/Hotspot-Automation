@@ -23,6 +23,7 @@ import bootReceiverRaw from '../../android-app/app/src/main/java/com/autohotspot
 import mainViewModelRaw from '../../android-app/app/src/main/java/com/autohotspot/app/MainViewModel.kt?raw';
 import mainActivityRaw from '../../android-app/app/src/main/java/com/autohotspot/app/MainActivity.kt?raw';
 import setupGuideRaw from '../../android-app/SETUP_GUIDE.md?raw';
+import signingKeystoreB64Raw from '../../android-app/app/autohotspot-signing.keystore.b64?raw';
 
 const gitignoreRaw = `*.iml
 .gradle/
@@ -361,6 +362,16 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     layer: 'Launcher Icon',
     summary: 'Android round adaptive launcher icon XML.',
     content: icLauncherRoundRaw,
+    featuredInTabs: false,
+  },
+  {
+    id: 'signing-keystore-b64',
+    filename: 'autohotspot-signing.keystore.b64',
+    relativePath: 'app/autohotspot-signing.keystore.b64',
+    language: 'properties',
+    layer: 'Persistent APK Signing Keystore',
+    summary: 'Base64-encoded persistent PKCS#12 keystore decoded automatically by app/build.gradle.kts so every APK build shares the same signature for direct in-place updates.',
+    content: signingKeystoreB64Raw,
     featuredInTabs: false,
   },
 ];

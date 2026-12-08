@@ -1,7 +1,23 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// Decode persistent PKCS#12 signing keystore so every GitHub Actions build and local build
+// produces the exact same APK signature — allowing direct in-place APK updates without uninstalling.
+val persistentKeystoreFile = file("autohotspot-signing.keystore")
+val persistentKeystoreB64File = file("autohotspot-signing.keystore.b64")
+val envKeystoreB64 = System.getenv("ANDROID_KEYSTORE_BASE64")?.trim().orEmpty()
+
+if (envKeystoreB64.isNotEmpty()) {
+    val cleanB64 = envKeystoreB64.replace("\\s+".toRegex(), "")
+    persistentKeystoreFile.writeBytes(Base64.getDecoder().decode(cleanB64))
+} else if (!persistentKeystoreFile.exists() && persistentKeystoreB64File.exists()) {
+    val cleanB64 = persistentKeystoreB64File.readText().replace("\\s+".toRegex(), "")
+    persistentKeystoreFile.writeBytes(Base64.getDecoder().decode(cleanB64))
 }
 
 android {
@@ -21,10 +37,26 @@ android {
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            if (persistentKeystoreFile.exists()) {
+                storeFile = persistentKeystoreFile
+                storeType = "PKCS12"
+                storePassword = System.getenv("ANDROID_STORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: "android"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
