@@ -19,6 +19,7 @@ import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuBinderWrapper
 import rikka.shizuku.SystemServiceHelper
 import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
@@ -521,7 +522,8 @@ class HotspotController(private val context: Context) {
                 }
             }
 
-            val declaredMethods = HiddenApiBypass.getDeclaredMethods(connector.javaClass)
+            val declaredMethods: List<Method> = HiddenApiBypass.getDeclaredMethods(connector.javaClass)
+                .filterIsInstance<Method>()
 
             if (enable) {
                 // Construct TetheringRequest and extract its internal TetheringRequestParcel
@@ -699,7 +701,8 @@ class HotspotController(private val context: Context) {
                 IBinder::class.java
             )
             val iWifiManager = asInterface.invoke(null, wrappedWifiBinder)
-            val methods = HiddenApiBypass.getDeclaredMethods(iWifiManager.javaClass)
+            val methods: List<Method> = HiddenApiBypass.getDeclaredMethods(iWifiManager.javaClass)
+                .filterIsInstance<Method>()
 
             if (enable) {
                 // Try startTetheredHotspot(SoftApConfiguration, String) or (SoftApConfiguration)
