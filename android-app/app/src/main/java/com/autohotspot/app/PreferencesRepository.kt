@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -28,17 +29,17 @@ data class AutoHotspotPreferences(
     val targetDeviceAddress: String = "",
     val disconnectDebounceSeconds: Long = 5L,
     val wasEnabledByAutomation: Boolean = false,
-    val setupBannerDismissed: Boolean = false
+    val setupBannerDismissed: Boolean = false,
+    val isBuiltInAdbPaired: Boolean = false,
+    val daemonSocketName: String = "",
+    val daemonSessionToken: String = "",
+    val daemonBootCount: Int = -1
 )
 
 /**
  * Repository managing persistent storage for target Bluetooth device selection,
- * automation master switch, configurable disconnect debounce delay, and the
- * manual override guard flag ([wasEnabledByAutomation]).
- *
- * OWASP A03 & A08 Hardening:
- * - Strictly validates IEEE 802.3 MAC address format and sanitizes device names before persisting
- *   or reading from DataStore.
+ * automation master switch, disconnect debounce delay, manual override guard flag,
+ * and built-in Wireless Debugging (UID 2000) pairing & local daemon session state.
  */
 class PreferencesRepository(private val context: Context) {
 
@@ -49,6 +50,10 @@ class PreferencesRepository(private val context: Context) {
         val DISCONNECT_DEBOUNCE_SECONDS = longPreferencesKey("disconnect_debounce_seconds")
         val WAS_ENABLED_BY_AUTOMATION = booleanPreferencesKey("was_enabled_by_automation")
         val SETUP_BANNER_DISMISSED = booleanPreferencesKey("setup_banner_dismissed")
+        val BUILTIN_ADB_PAIRED = booleanPreferencesKey("builtin_adb_paired")
+        val DAEMON_SOCKET_NAME = stringPreferencesKey("daemon_socket_name")
+        val DAEMON_SESSION_TOKEN = stringPreferencesKey("daemon_session_token")
+        val DAEMON_BOOT_COUNT = intPreferencesKey("daemon_boot_count")
     }
 
     val preferencesFlow: Flow<AutoHotspotPreferences> = context.dataStore.data
@@ -72,6 +77,8 @@ class PreferencesRepository(private val context: Context) {
             } else {
                 ""
             }
+            val rawSocket = prefs[Keys.DAEMON_SOCKET_NAME].orEmpty()
+            val validSocket = if (SecurityValidator.isValidSocketName(rawSocket)) rawSocket else ""
 
             AutoHotspotPreferences(
                 isAutomationEnabled = prefs[Keys.AUTOMATION_ENABLED] ?: false,
@@ -79,7 +86,11 @@ class PreferencesRepository(private val context: Context) {
                 targetDeviceAddress = validAddress,
                 disconnectDebounceSeconds = (prefs[Keys.DISCONNECT_DEBOUNCE_SECONDS] ?: 5L).coerceIn(1L, 60L),
                 wasEnabledByAutomation = prefs[Keys.WAS_ENABLED_BY_AUTOMATION] ?: false,
-                setupBannerDismissed = prefs[Keys.SETUP_BANNER_DISMISSED] ?: false
+                setupBannerDismissed = prefs[Keys.SETUP_BANNER_DISMISSED] ?: false,
+                isBuiltInAdbPaired = prefs[Keys.BUILTIN_ADB_PAIRED] ?: false,
+                daemonSocketName = validSocket,
+                daemonSessionToken = prefs[Keys.DAEMON_SESSION_TOKEN].orEmpty(),
+                daemonBootCount = prefs[Keys.DAEMON_BOOT_COUNT] ?: -1
             )
         }
 
@@ -91,10 +102,6 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
-    /**
-     * Validates [macAddress] against strict EUI-48 format and sanitizes [name] before saving
-     * (OWASP A03 Input Validation).
-     */
     suspend fun setTargetDevice(name: String, macAddress: String): Boolean {
         if (!SecurityValidator.isValidMacAddress(macAddress)) {
             return false
@@ -115,13 +122,6 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
-    /**
-     * Manual Override Guard persistence:
-     * Tracks whether AutoHotspot itself turned ON the Mobile Hotspot during the current
-     * Bluetooth session. If the user manually turned ON the hotspot while the target
-     * Bluetooth device was disconnected, [wasEnabledByAutomation] remains false, ensuring
-     * a subsequent disconnect or state check never force-disables the user's manual hotspot.
-     */
     suspend fun setWasEnabledByAutomation(enabledByAuto: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[Keys.WAS_ENABLED_BY_AUTOMATION] = enabledByAuto
@@ -131,6 +131,29 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setSetupBannerDismissed(dismissed: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[Keys.SETUP_BANNER_DISMISSED] = dismissed
+        }
+    }
+
+    suspend fun setBuiltInAdbPaired(paired: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.BUILTIN_ADB_PAIRED] = paired
+        }
+    }
+
+    suspend fun saveDaemonSession(socketName: String, sessionToken: String, bootCount: Int) {
+        if (!SecurityValidator.isValidSocketName(socketName) || sessionToken.length < 32) return
+        context.dataStore.edit { prefs ->
+            prefs[Keys.DAEMON_SOCKET_NAME] = socketName
+            prefs[Keys.DAEMON_SESSION_TOKEN] = sessionToken
+            prefs[Keys.DAEMON_BOOT_COUNT] = bootCount
+        }
+    }
+
+    suspend fun clearDaemonSession() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.DAEMON_SOCKET_NAME] = ""
+            prefs[Keys.DAEMON_SESSION_TOKEN] = ""
+            prefs[Keys.DAEMON_BOOT_COUNT] = -1
         }
     }
 }

@@ -18,10 +18,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
@@ -58,6 +62,9 @@ class BluetoothMonitorService : LifecycleService() {
         private const val TAG = "BluetoothMonitorService"
         private const val CHANNEL_ID = "autohotspot_monitor_channel"
         private const val NOTIFICATION_ID = 1001
+        private const val REBOOT_CHANNEL_ID = "autohotspot_reboot_recovery"
+        private const val REBOOT_NOTIFICATION_ID = 1002
+        private const val ADB_CONNECT_SERVICE_TYPE = "_adb-tls-connect._tcp."
 
         const val ACTION_START_MONITORING = "com.autohotspot.app.action.START_MONITORING"
         const val ACTION_STOP_MONITORING = "com.autohotspot.app.action.STOP_MONITORING"
@@ -113,6 +120,85 @@ class BluetoothMonitorService : LifecycleService() {
                 }
             }
         }
+
+        /**
+         * Posts a one-tap post-reboot reminder notification so the user can toggle Wireless Debugging
+         * ON and let AutoHotspot silently auto-reconnect the built-in UID 2000 engine.
+         */
+        fun showRebootReminderNotification(context: Context) {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            val channel = NotificationChannel(
+                REBOOT_CHANNEL_ID,
+                "Hotspot Engine Reboot Recovery",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Reminds you to reactivate the built-in hotspot engine after a phone reboot"
+            }
+            manager.createNotificationChannel(channel)
+
+            val devSettingsIntent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val openDevPending = PendingIntent.getActivity(
+                context,
+                1201,
+                devSettingsIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val reconnectIntent = Intent(context, WirelessPairingService::class.java).apply {
+                action = WirelessPairingService.ACTION_CONNECT_NOW
+                setPackage(context.packageName)
+            }
+            val reconnectPending = PendingIntent.getForegroundService(
+                context,
+                1202,
+                reconnectIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val openAppIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                setPackage(context.packageName)
+            }
+            val openAppPending = PendingIntent.getActivity(
+                context,
+                1203,
+                openAppIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val notification = NotificationCompat.Builder(context, REBOOT_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                .setContentTitle("AutoHotspot: Reactivate Hotspot Engine")
+                .setContentText("Phone restarted. Turn Wireless Debugging ON once to auto-reconnect in 1s.")
+                .setStyle(
+                    NotificationCompat.BigTextStyle().bigText(
+                        "Phone restarted and cleared background helpers. Toggle Wireless Debugging ON — AutoHotspot will auto-reconnect silently, then you can turn it back OFF."
+                    )
+                )
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(openAppPending)
+                .addAction(
+                    android.R.drawable.ic_menu_preferences,
+                    "Wireless Debugging",
+                    openDevPending
+                )
+                .addAction(
+                    android.R.drawable.ic_popup_sync,
+                    "Reconnect Now",
+                    reconnectPending
+                )
+                .build()
+
+            manager.notify(REBOOT_NOTIFICATION_ID, notification)
+        }
+
+        fun dismissRebootReminder(context: Context) {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            manager.cancel(REBOOT_NOTIFICATION_ID)
+        }
     }
 
     private lateinit var preferencesRepository: PreferencesRepository
@@ -120,6 +206,11 @@ class BluetoothMonitorService : LifecycleService() {
     private var disconnectDebounceJob: Job? = null
     private var hotspotPollingJob: Job? = null
     private var isReceiverRegistered = false
+    private var passiveNsdManager: NsdManager? = null
+    private var passiveConnectListener: NsdManager.DiscoveryListener? = null
+    private val isPassiveResolving = AtomicBoolean(false)
+    private val isPassiveConnecting = AtomicBoolean(false)
+    private var rebootReminderPostedThisSession = false
 
     private val bluetoothManager: BluetoothManager? by lazy {
         getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -254,6 +345,7 @@ class BluetoothMonitorService : LifecycleService() {
     override fun onDestroy() {
         disconnectDebounceJob?.cancel()
         hotspotPollingJob?.cancel()
+        stopPassiveAdbReconnectWatcher()
         unregisterBluetoothReceiver()
         _liveStatus.value = _liveStatus.value.copy(
             isServiceRunning = false,
@@ -310,6 +402,10 @@ class BluetoothMonitorService : LifecycleService() {
     private suspend fun performInitialStateCheck() {
         val prefs = preferencesRepository.getSnapshot()
         val currentHotspotOn = hotspotController.isHotspotEnabled()
+
+        // Hybrid post-reboot recovery: if paired previously and daemon stopped on reboot,
+        // start passive _adb-tls-connect._tcp mDNS auto-reconnect watcher + show reminder.
+        checkAndManagePassiveAdbRecovery(prefs)
 
         if (!prefs.isAutomationEnabled || prefs.targetDeviceAddress.isBlank()) {
             _liveStatus.value = _liveStatus.value.copy(
@@ -527,9 +623,127 @@ class BluetoothMonitorService : LifecycleService() {
                 } else if (current.isHotspotActive != actualHotspotOn) {
                     _liveStatus.value = current.copy(isHotspotActive = actualHotspotOn)
                 }
+
+                checkAndManagePassiveAdbRecovery(prefs)
                 delay(3_000L)
             }
         }
+    }
+
+    /**
+     * Hybrid Post-Reboot Auto-Reconnect Watcher:
+     * When the device has been paired previously (`prefs.isBuiltInAdbPaired`) and the UID 2000
+     * daemon is not currently alive (e.g. after a reboot), passively watches `_adb-tls-connect._tcp.`
+     * via [NsdManager]. The instant the user toggles Wireless Debugging ON, AutoHotspot silently
+     * reconnects, restarts [PrivilegedHotspotDaemon], and dismisses the reboot reminder.
+     */
+    private suspend fun checkAndManagePassiveAdbRecovery(prefs: AutoHotspotPreferences) {
+        if (!prefs.isBuiltInAdbPaired) {
+            stopPassiveAdbReconnectWatcher()
+            return
+        }
+
+        val pairingState = WirelessPairingService.state.value
+        val pairingBusy = pairingState is WirelessPairingService.PairingUiState.SearchingPairing ||
+            pairingState is WirelessPairingService.PairingUiState.PairingPortFound ||
+            pairingState is WirelessPairingService.PairingUiState.PairingInProgress ||
+            pairingState is WirelessPairingService.PairingUiState.ConnectingDaemon
+        if (pairingBusy) return
+
+        val daemonAlive = withContext(Dispatchers.IO) {
+            BuiltInAdbManager.isDaemonAliveBlocking(applicationContext)
+        }
+        if (daemonAlive) {
+            stopPassiveAdbReconnectWatcher()
+            if (rebootReminderPostedThisSession) {
+                dismissRebootReminder(applicationContext)
+                rebootReminderPostedThisSession = false
+            }
+            return
+        }
+
+        if (!rebootReminderPostedThisSession) {
+            showRebootReminderNotification(applicationContext)
+            rebootReminderPostedThisSession = true
+        }
+        startPassiveAdbReconnectWatcher()
+    }
+
+    private fun startPassiveAdbReconnectWatcher() {
+        if (passiveConnectListener != null) return
+        val manager = passiveNsdManager
+            ?: (getSystemService(Context.NSD_SERVICE) as? NsdManager)?.also { passiveNsdManager = it }
+            ?: return
+
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
+                passiveConnectListener = null
+            }
+
+            override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) = Unit
+            override fun onDiscoveryStarted(serviceType: String?) = Unit
+            override fun onDiscoveryStopped(serviceType: String?) = Unit
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
+
+            @Suppress("DEPRECATION")
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                if (!isPassiveResolving.compareAndSet(false, true)) return
+                runCatching {
+                    manager.resolveService(
+                        serviceInfo,
+                        object : NsdManager.ResolveListener {
+                            override fun onResolveFailed(info: NsdServiceInfo?, errorCode: Int) {
+                                isPassiveResolving.set(false)
+                            }
+
+                            override fun onServiceResolved(info: NsdServiceInfo) {
+                                isPassiveResolving.set(false)
+                                val port = info.port
+                                if (!SecurityValidator.isValidLocalPort(port)) return
+                                if (!isPassiveConnecting.compareAndSet(false, true)) return
+
+                                lifecycleScope.launch(Dispatchers.IO) {
+                                    try {
+                                        val result = BuiltInAdbManager.connectAndLaunchDaemon(
+                                            context = applicationContext,
+                                            connectPort = port
+                                        )
+                                        if (result.isSuccess) {
+                                            Log.i(TAG, "Passive mDNS auto-reconnected Built-In UID 2000 Engine on port $port")
+                                            stopPassiveAdbReconnectWatcher()
+                                            dismissRebootReminder(applicationContext)
+                                            rebootReminderPostedThisSession = false
+                                            _liveStatus.value = _liveStatus.value.copy(
+                                                activeEngine = "Built-In UID 2000 Engine",
+                                                lastEventMessage = "Built-In UID 2000 Engine auto-reconnected — safe to turn Wireless Debugging OFF."
+                                            )
+                                            updateNotification("Built-In Engine Ready • Monitoring Bluetooth")
+                                        }
+                                    } finally {
+                                        isPassiveConnecting.set(false)
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }.onFailure {
+                    isPassiveResolving.set(false)
+                }
+            }
+        }
+
+        passiveConnectListener = listener
+        runCatching {
+            manager.discoverServices(ADB_CONNECT_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+        }.onFailure {
+            passiveConnectListener = null
+        }
+    }
+
+    private fun stopPassiveAdbReconnectWatcher() {
+        val listener = passiveConnectListener ?: return
+        passiveConnectListener = null
+        runCatching { passiveNsdManager?.stopServiceDiscovery(listener) }
     }
 
     @SuppressLint("MissingPermission")

@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bluetooth
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Refresh
@@ -55,6 +58,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -64,6 +68,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -86,6 +91,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -94,6 +100,8 @@ val StatusGreen = Color(0xFF16A34A)
 val StatusGreenContainer = Color(0xFFDCFCE7)
 val StatusRed = Color(0xFFDC2626)
 val StatusRedContainer = Color(0xFFFEE2E2)
+val StatusAmber = Color(0xFFB45309)
+val StatusAmberContainer = Color(0xFFFEF3C7)
 
 class MainActivity : ComponentActivity() {
 
@@ -125,6 +133,9 @@ class MainActivity : ComponentActivity() {
                     onToggleAutomation = viewModel::setAutomationEnabled,
                     onSelectDevice = viewModel::selectTargetDevice,
                     onRefreshDevices = viewModel::refreshPermissionsAndBondedDevices,
+                    onStartWirelessPairing = viewModel::startWirelessPairing,
+                    onReconnectBuiltInEngine = viewModel::reconnectBuiltInEngine,
+                    onCancelWirelessPairing = viewModel::cancelWirelessPairing,
                     onRequestShizuku = viewModel::requestShizukuAuthorization,
                     onTestHotspotNow = viewModel::testHotspotToggleNow,
                     onDismissBanner = viewModel::dismissSetupBanner
@@ -159,17 +170,41 @@ fun AutoHotspotScreen(
     onToggleAutomation: (Boolean) -> Unit,
     onSelectDevice: (PairedBluetoothDevice) -> Unit,
     onRefreshDevices: () -> Unit,
+    onStartWirelessPairing: () -> Unit,
+    onReconnectBuiltInEngine: () -> Unit,
+    onCancelWirelessPairing: () -> Unit,
     onRequestShizuku: () -> Unit,
     onTestHotspotNow: () -> Unit,
     onDismissBanner: () -> Unit
 ) {
     val context = LocalContext.current
     var isDeviceSheetOpen by remember { mutableStateOf(false) }
+    var pendingPairingAfterNotifPermission by remember { mutableStateOf(false) }
 
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) {
+    ) { results ->
         onRefreshDevices()
+        if (pendingPairingAfterNotifPermission) {
+            pendingPairingAfterNotifPermission = false
+            val notifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                results[Manifest.permission.POST_NOTIFICATIONS] == true ||
+                hasNotificationPermission(context)
+            if (notifGranted) {
+                onStartWirelessPairing()
+                WirelessPairingService.openWirelessDebuggingSettings(context)
+            }
+        }
+    }
+
+    val launchPairFlow: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission(context)) {
+            pendingPairingAfterNotifPermission = true
+            runtimePermissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+        } else {
+            onStartWirelessPairing()
+            WirelessPairingService.openWirelessDebuggingSettings(context)
+        }
     }
 
     Scaffold(
@@ -200,7 +235,7 @@ fun AutoHotspotScreen(
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             val showConditionalBanner = uiState.missingRequirements.isNotEmpty() && !uiState.isSetupBannerDismissed
             AnimatedVisibility(
@@ -213,14 +248,11 @@ fun AutoHotspotScreen(
                     ConditionalSetupBanner(
                         missingRequirement = primaryMissing,
                         totalMissingCount = uiState.missingRequirements.size,
-                        isShizukuRunning = uiState.isShizukuRunning,
                         isXiaomiHyperOs = uiState.isXiaomiHyperOs,
                         onFixRequirement = {
                             handlePermissionFixAction(
                                 context = context,
                                 requirement = primaryMissing,
-                                isShizukuRunning = uiState.isShizukuRunning,
-                                onRequestShizuku = onRequestShizuku,
                                 onRequestRuntimePermissions = { perms ->
                                     runtimePermissionLauncher.launch(perms)
                                 }
@@ -233,6 +265,28 @@ fun AutoHotspotScreen(
                     )
                 }
             }
+
+            BuiltInEngineCard(
+                isXiaomiHyperOs = uiState.isXiaomiHyperOs,
+                isPaired = uiState.isBuiltInAdbPaired,
+                isDaemonActive = uiState.isBuiltInDaemonActive,
+                pairingState = uiState.pairingState,
+                isShizukuInstalled = uiState.isShizukuInstalled,
+                isShizukuRunning = uiState.isShizukuRunning,
+                isShizukuAuthorized = uiState.isShizukuAuthorized,
+                onStartPairing = launchPairFlow,
+                onReconnectNow = onReconnectBuiltInEngine,
+                onOpenDeveloperOptions = {
+                    WirelessPairingService.openWirelessDebuggingSettings(context)
+                },
+                onCancelPairing = onCancelWirelessPairing,
+                onUseOptionalShizuku = {
+                    when {
+                        uiState.isShizukuRunning -> onRequestShizuku()
+                        uiState.isShizukuInstalled -> openShizukuApp(context)
+                    }
+                }
+            )
 
             PrimaryControlCard(
                 isEnabled = uiState.isAutomationEnabled,
@@ -254,7 +308,8 @@ fun AutoHotspotScreen(
                 isBluetoothConnected = uiState.isTargetBluetoothConnected,
                 isHotspotOn = uiState.isHotspotActive,
                 isTestingHotspot = uiState.isTestingHotspot,
-                isShizukuRunning = uiState.isShizukuRunning,
+                isBuiltInAdbPaired = uiState.isBuiltInAdbPaired,
+                isBuiltInDaemonActive = uiState.isBuiltInDaemonActive,
                 isShizukuAuthorized = uiState.isShizukuAuthorized,
                 debounceRemainingSec = uiState.activeDebounceRemainingSec,
                 manualOverrideProtected = uiState.manualOverrideProtected,
@@ -262,11 +317,11 @@ fun AutoHotspotScreen(
                 lastEventMessage = uiState.lastEventMessage,
                 stageTrace = uiState.stageTrace,
                 onTestHotspotNow = onTestHotspotNow,
-                onAuthorizeOrOpenShizuku = {
-                    if (uiState.isShizukuRunning) {
-                        onRequestShizuku()
+                onStartOrPairBuiltIn = {
+                    if (uiState.isBuiltInAdbPaired) {
+                        onReconnectBuiltInEngine()
                     } else {
-                        openShizukuOrWriteSettings(context)
+                        launchPairFlow()
                     }
                 },
                 onOpenHotspotSettings = { HotspotController.launchTetherSettingsScreen(context) }
@@ -304,6 +359,250 @@ private fun StatusBadge(isActive: Boolean) {
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BuiltInEngineCard(
+    isXiaomiHyperOs: Boolean,
+    isPaired: Boolean,
+    isDaemonActive: Boolean,
+    pairingState: WirelessPairingService.PairingUiState,
+    isShizukuInstalled: Boolean,
+    isShizukuRunning: Boolean,
+    isShizukuAuthorized: Boolean,
+    onStartPairing: () -> Unit,
+    onReconnectNow: () -> Unit,
+    onOpenDeveloperOptions: () -> Unit,
+    onCancelPairing: () -> Unit,
+    onUseOptionalShizuku: () -> Unit
+) {
+    val isPairingBusy = pairingState is WirelessPairingService.PairingUiState.SearchingPairing ||
+        pairingState is WirelessPairingService.PairingUiState.PairingPortFound ||
+        pairingState is WirelessPairingService.PairingUiState.PairingInProgress ||
+        pairingState is WirelessPairingService.PairingUiState.ConnectingDaemon
+
+    val (badgeText, badgeContainer, badgeContent) = when {
+        isDaemonActive -> Triple("Active (UID 2000)", StatusGreenContainer, StatusGreen)
+        isShizukuAuthorized -> Triple("Shizuku Fallback Active", StatusGreenContainer, StatusGreen)
+        isPairingBusy -> Triple("Connecting...", StatusAmberContainer, StatusAmber)
+        isPaired -> Triple("Standby (Rebooted)", StatusAmberContainer, StatusAmber)
+        else -> Triple("One-Time Setup", StatusRedContainer, StatusRed)
+    }
+
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isDaemonActive || isShizukuAuthorized) {
+                        Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            tint = StatusGreen,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Text(
+                        text = "Built-In Hotspot Engine",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Surface(
+                    color = badgeContainer,
+                    contentColor = badgeContent,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (isPairingBusy) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                val statusText = when (pairingState) {
+                    is WirelessPairingService.PairingUiState.SearchingPairing -> pairingState.message
+                    is WirelessPairingService.PairingUiState.PairingPortFound -> pairingState.message
+                    is WirelessPairingService.PairingUiState.PairingInProgress -> pairingState.message
+                    is WirelessPairingService.PairingUiState.ConnectingDaemon -> pairingState.message
+                    else -> ""
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onOpenDeveloperOptions,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = "Open Developer Options",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onCancelPairing,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = "Cancel",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            } else if (isDaemonActive) {
+                Text(
+                    text = "Native UID 2000 engine is running. Works on 4G/5G with zero external apps — safe to keep Wireless Debugging OFF.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else if (isPaired) {
+                Text(
+                    text = "Already paired! After a phone reboot, toggle Wireless Debugging ON — AutoHotspot will auto-reconnect silently in ~1s, or tap Start Engine Now.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onReconnectNow,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = "Start Engine Now",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenDeveloperOptions,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = "Open Wireless Debugging",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    TextButton(
+                        onClick = onStartPairing,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(text = "Re-Pair Code")
+                    }
+                }
+            } else {
+                val guide = if (isXiaomiHyperOs) {
+                    "No external Shizuku app needed. One-time Xiaomi HyperOS setup:\n" +
+                        "1. Tap Pair below (opens Developer Options)\n" +
+                        "2. Enable Wireless Debugging & 'USB debugging (Security settings)'\n" +
+                        "3. Tap 'Pair device with pairing code' and type the 6-digit code into the notification."
+                } else {
+                    "One-time Wireless Debugging pairing grants AutoHotspot native UID 2000 hotspot control without external apps."
+                }
+                Text(
+                    text = guide,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onStartPairing,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = "Pair via Wireless Debugging",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+
+                    if (!isShizukuAuthorized && (isShizukuRunning || isShizukuInstalled)) {
+                        TextButton(
+                            onClick = onUseOptionalShizuku,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(
+                                text = if (isShizukuRunning) "Or Authorize Shizuku" else "Or Open Shizuku"
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (pairingState is WirelessPairingService.PairingUiState.Error) {
+                Surface(
+                    color = StatusRedContainer.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = pairingState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StatusRed,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            } else if (pairingState is WirelessPairingService.PairingUiState.Success && isDaemonActive) {
+                Surface(
+                    color = StatusGreenContainer.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = pairingState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StatusGreen,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -441,7 +740,8 @@ private fun LiveStatusCard(
     isBluetoothConnected: Boolean,
     isHotspotOn: Boolean,
     isTestingHotspot: Boolean,
-    isShizukuRunning: Boolean,
+    isBuiltInAdbPaired: Boolean,
+    isBuiltInDaemonActive: Boolean,
     isShizukuAuthorized: Boolean,
     debounceRemainingSec: Int?,
     manualOverrideProtected: Boolean,
@@ -449,9 +749,11 @@ private fun LiveStatusCard(
     lastEventMessage: String,
     stageTrace: List<String>,
     onTestHotspotNow: () -> Unit,
-    onAuthorizeOrOpenShizuku: () -> Unit,
+    onStartOrPairBuiltIn: () -> Unit,
     onOpenHotspotSettings: () -> Unit
 ) {
+    val privilegedEngineReady = isBuiltInDaemonActive || isShizukuAuthorized
+
     OutlinedCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp)
@@ -462,33 +764,46 @@ private fun LiveStatusCard(
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Header row: weight(1f) on left prevents Test Hotspot button from ever squishing
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
                         text = "Live Status",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     val engineBadge = when {
-                        isShizukuAuthorized -> "Engine: Shizuku UID 2000 Ready"
-                        isShizukuRunning -> "Engine: Shizuku Running (Tap Authorize)"
-                        else -> "Engine: Direct Reflection (Start Shizuku on HyperOS)"
+                        isBuiltInDaemonActive -> "Built-In UID 2000 Ready"
+                        isShizukuAuthorized -> "Shizuku UID 2000 Ready"
+                        isBuiltInAdbPaired -> "Built-In Engine Standby"
+                        else -> "Engine Pairing Needed"
                     }
                     Text(
                         text = engineBadge,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isShizukuAuthorized) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                        fontWeight = FontWeight.Medium,
+                        color = when {
+                            privilegedEngineReady -> StatusGreen
+                            isBuiltInAdbPaired -> StatusAmber
+                            else -> StatusRed
+                        }
                     )
                 }
+
+                Spacer(modifier = Modifier.width(12.dp))
 
                 Button(
                     onClick = onTestHotspotNow,
                     enabled = !isTestingHotspot,
-                    shape = RoundedCornerShape(10.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text(
                         text = when {
@@ -496,7 +811,9 @@ private fun LiveStatusCard(
                             isHotspotOn -> "Test Turn OFF"
                             else -> "Test Hotspot ON"
                         },
-                        style = MaterialTheme.typography.labelMedium
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -618,28 +935,38 @@ private fun LiveStatusCard(
                             )
                         }
 
-                        if (!isShizukuAuthorized) {
+                        if (!privilegedEngineReady) {
                             Spacer(modifier = Modifier.height(6.dp))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
-                                    onClick = onAuthorizeOrOpenShizuku,
-                                    shape = RoundedCornerShape(10.dp)
+                                    onClick = onStartOrPairBuiltIn,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.heightIn(min = 44.dp)
                                 ) {
                                     Text(
-                                        text = if (isShizukuRunning) "Authorize Shizuku Now" else "Open Shizuku App",
-                                        style = MaterialTheme.typography.labelSmall
+                                        text = if (isBuiltInAdbPaired) {
+                                            "Start Built-In Engine"
+                                        } else {
+                                            "Pair via Wireless Debugging"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                                 OutlinedButton(
                                     onClick = onOpenHotspotSettings,
-                                    shape = RoundedCornerShape(10.dp)
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.heightIn(min = 44.dp)
                                 ) {
                                     Text(
                                         text = "Open Hotspot Settings",
-                                        style = MaterialTheme.typography.labelSmall
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
@@ -656,7 +983,6 @@ private fun LiveStatusCard(
 private fun ConditionalSetupBanner(
     missingRequirement: MissingRequirement,
     totalMissingCount: Int,
-    isShizukuRunning: Boolean,
     isXiaomiHyperOs: Boolean,
     onFixRequirement: () -> Unit,
     onOpenXiaomiAutostart: () -> Unit,
@@ -670,21 +996,12 @@ private fun ConditionalSetupBanner(
         )
         MissingRequirement.POST_NOTIFICATIONS -> Triple(
             "Notification Permission Required",
-            "Android 13+ requires notification permission to display the persistent Foreground Service indicator.",
+            "Required on Android 13+ for the quick-reply Wireless Debugging pairing code input and persistent monitor status.",
             "Allow Notifications"
         )
-        MissingRequirement.SHIZUKU_PRIVILEGE -> Triple(
-            if (isXiaomiHyperOs) "Xiaomi 13 Ultra (HyperOS): Authorize Shizuku" else "Authorize Shizuku Tethering",
-            if (isShizukuRunning) {
-                "Shizuku is running! Tap below to grant AutoHotspot UID 2000 access so it can toggle the Xiaomi 13 Ultra Mobile Hotspot via ITetheringConnector & IWifiManager."
-            } else {
-                "Xiaomi 13 Ultra (HyperOS) requires UID 2000 (Shizuku) to toggle Mobile Hotspot from background. Start the free Shizuku app via Wireless Debugging, then tap below."
-            },
-            if (isShizukuRunning) "Authorize Shizuku Now" else "Open Shizuku / System Settings"
-        )
         MissingRequirement.WRITE_SETTINGS -> Triple(
-            "Modify System Settings Required",
-            "AutoHotspot needs 'Modify system settings' (WRITE_SETTINGS) privilege to toggle the Wi-Fi Hotspot programmatically.",
+            "Modify System Settings",
+            "Optional fallback permission for direct hotspot APIs (automatically granted once the Built-In UID 2000 Engine starts).",
             "Open System Settings"
         )
         MissingRequirement.BATTERY_OPTIMIZATION -> Triple(
@@ -732,7 +1049,7 @@ private fun ConditionalSetupBanner(
 
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
@@ -759,7 +1076,8 @@ private fun ConditionalSetupBanner(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
                     ),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Settings,
@@ -773,7 +1091,8 @@ private fun ConditionalSetupBanner(
                 if (isXiaomiHyperOs) {
                     OutlinedButton(
                         onClick = onOpenXiaomiAutostart,
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text(text = "Xiaomi Autostart & Perms")
                     }
@@ -897,12 +1216,21 @@ private fun PairedDeviceBottomSheet(
     }
 }
 
+private fun hasNotificationPermission(context: Context): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    } else {
+        true
+    }
+}
+
 @SuppressLint("BatteryLife")
 private fun handlePermissionFixAction(
     context: Context,
     requirement: MissingRequirement,
-    isShizukuRunning: Boolean,
-    onRequestShizuku: () -> Unit,
     onRequestRuntimePermissions: (Array<String>) -> Unit
 ) {
     when (requirement) {
@@ -914,13 +1242,6 @@ private fun handlePermissionFixAction(
         MissingRequirement.POST_NOTIFICATIONS -> {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 onRequestRuntimePermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
-            }
-        }
-        MissingRequirement.SHIZUKU_PRIVILEGE -> {
-            if (isShizukuRunning) {
-                onRequestShizuku()
-            } else {
-                openShizukuOrWriteSettings(context)
             }
         }
         MissingRequirement.WRITE_SETTINGS -> {
@@ -944,19 +1265,11 @@ private fun handlePermissionFixAction(
     }
 }
 
-private fun openShizukuOrWriteSettings(context: Context) {
+private fun openShizukuApp(context: Context) {
     val shizukuLaunch = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
     if (shizukuLaunch != null) {
         shizukuLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(shizukuLaunch)
-    } else {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_WRITE_SETTINGS,
-            Uri.parse("package:${context.packageName}")
-        ).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
     }
 }
 

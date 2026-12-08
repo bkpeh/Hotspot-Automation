@@ -8,12 +8,20 @@
         android:protectionLevel="signature" />
     <uses-permission android:name="com.autohotspot.app.permission.INTERNAL_CONTROL" />
 
-    <!-- Android 11+ (API 30+) Package Visibility queries so AutoHotspot can detect Shizuku & Xiaomi Settings -->
+    <!-- Android 11+ (API 30+) Package Visibility queries for optional Shizuku fallback & Xiaomi Settings -->
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.android.settings" />
         <package android:name="com.miui.securitycenter" />
     </queries>
+
+    <!--
+        Loopback-Only Socket Permission for Built-In Wireless Debugging (ADB-over-TLS on 127.0.0.1):
+        Linux/Android gates AF_INET loopback sockets behind AID_INET (INTERNET).
+        SecurityValidator.isLoopbackHost() strictly blocks any non-loopback host.
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <!-- Bluetooth Permissions (Legacy API 29-30 + Modern API 31+) -->
     <uses-permission
@@ -40,11 +48,8 @@
         android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
 
-    <!-- Auto-restart foreground monitoring after device reboot -->
+    <!-- Auto-restart foreground monitoring & reboot recovery after device reboot -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-
-    <!-- Note (OWASP A10 SSRF Defense): android.permission.INTERNET is intentionally omitted.
-         AutoHotspot operates 100% offline/on-device with zero external network attack surface. -->
 
     <uses-feature
         android:name="android.hardware.bluetooth"
@@ -80,6 +85,19 @@
             android:permission="com.autohotspot.app.permission.INTERNAL_CONTROL"
             android:foregroundServiceType="connectedDevice" />
 
+        <!-- Built-In Wireless Debugging Pairing & Quick-Reply Service (shortService) -->
+        <service
+            android:name=".WirelessPairingService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+
+        <!-- Internal non-exported BroadcastReceiver for Notification Quick-Reply 6-digit pairing code -->
+        <receiver
+            android:name=".WirelessPairingReplyReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <!-- Boot Receiver restricted to system BOOT_COMPLETED permission (OWASP A01) -->
         <receiver
             android:name=".BootCompletedReceiver"
@@ -92,7 +110,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- Shizuku Provider for Xiaomi 13 Ultra (HyperOS) & Android 14/15 UID 2000 Binder IPC -->
+        <!-- Optional External Shizuku Provider (Fallback Stage 2) -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"

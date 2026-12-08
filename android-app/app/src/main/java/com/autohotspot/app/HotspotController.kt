@@ -36,12 +36,10 @@ import java.util.concurrent.atomic.AtomicInteger
  * Play Protect Clean Architecture:
  *  - Uses zero `BIND_ACCESSIBILITY_SERVICE` permissions so Google Play Protect does not flag
  *    sideloaded APK builds as Accessibility overlay/clicker risks.
- *  - Stage 1A: Shizuku `ITetheringConnector` Binder IPC (`callerPkg = "com.android.shell"`, UID 2000)
- *  - Stage 1B: Shizuku `IWifiManager.startTetheredHotspot` / `startSoftAp` Binder IPC
- *  - Stage 1C: Shizuku `cmd wifi start-softap` reading the user's saved `SoftApConfiguration` SSID & passphrase
- *  - Stage 2: `TetheringManager.startTethering` reflection (awaiting callback latch + hardware check)
- *  - Stage 3: `WifiManager.startTetheredHotspot(null)` & `startSoftAp(null)` reflection
- *  - Stage 4: `ConnectivityManager.startTethering` with non-null callback + hardware verification
+ *  - Stage 1 (Primary): Built-In Wireless Debugging UID 2000 [PrivilegedHotspotDaemon] via
+ *    authenticated abstract Linux Unix domain socket (works with zero external apps).
+ *  - Stage 2 (Optional Fallback): External Shizuku `ITetheringConnector` / `IWifiManager` / `cmd wifi`
+ *  - Stage 3 (Direct Fallback): `TetheringManager`, `WifiManager`, and legacy `ConnectivityManager`
  */
 class HotspotController(private val context: Context) {
 
@@ -165,6 +163,23 @@ class HotspotController(private val context: Context) {
 
     fun hasWriteSettingsPermission(): Boolean = Settings.System.canWrite(context)
 
+    fun isBuiltInDaemonActive(): Boolean = BuiltInAdbManager.isDaemonAliveBlocking(context)
+
+    fun isShizukuInstalled(): Boolean {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    "moe.shizuku.privileged.api",
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     fun isShizukuRunning(): Boolean {
         return runCatching { Shizuku.pingBinder() }.getOrDefault(false)
     }
@@ -213,77 +228,93 @@ class HotspotController(private val context: Context) {
             )
         }
 
-        if (isShizukuRunning() && !hasShizukuPermission()) {
-            requestShizukuPermission()
-            trace.add("Stage 1 (Shizuku): Service running, requested user authorization dialog")
+        // =========================================================================================
+        // STAGE 1 (PRIMARY): Built-In Wireless Debugging UID 2000 Engine (No external apps needed)
+        // =========================================================================================
+        val builtInActive = isBuiltInDaemonActive()
+        if (builtInActive) {
+            val daemonRes = BuiltInAdbManager.sendHotspotCommandBlocking(context, enable = true)
+            if (daemonRes.success && waitForHotspotState(targetEnabled = true, timeoutMs = 2_600L)) {
+                lastToggleElapsedRealtimeMs = SystemClock.elapsedRealtime()
+                trace.add("Stage 1 (Built-In UID 2000 Engine): Confirmed ON (${daemonRes.response})")
+                return HotspotResult.Success(
+                    enabled = true,
+                    engineUsed = "Built-In UID 2000 Engine",
+                    message = "Mobile Hotspot turned ON via Built-In UID 2000 Engine.",
+                    stageTrace = trace
+                )
+            } else {
+                trace.add("Stage 1 (Built-In UID 2000 Engine): ${daemonRes.response}")
+            }
+        } else {
+            trace.add("Stage 1 (Built-In UID 2000 Engine): Not active (pair or start via Wireless Debugging)")
         }
 
         // =========================================================================================
-        // STAGE 1A, 1B, 1C: Shizuku Privileged Binder IPC & SoftAP (UID 2000 TETHER_PRIVILEGED)
+        // STAGE 2 (OPTIONAL FALLBACK): External Shizuku Binder IPC (UID 2000 TETHER_PRIVILEGED)
         // =========================================================================================
         if (hasShizukuPermission()) {
             if (!hasWriteSettingsPermission()) {
                 executeShizukuCommand(SecurityValidator.PrivilegedTetherCommand.ALLOW_WRITE_SETTINGS)
             }
 
-            // Stage 1A: ITetheringConnector via ShizukuBinderWrapper
-            val stage1A = invokeShizukuTetheringConnector(enable = true, trace = trace)
-            if (stage1A != null) {
+            // Stage 2A: ITetheringConnector via ShizukuBinderWrapper
+            val stage2A = invokeShizukuTetheringConnector(enable = true, trace = trace)
+            if (stage2A != null) {
                 lastToggleElapsedRealtimeMs = SystemClock.elapsedRealtime()
-                return stage1A
+                return stage2A
             }
 
-            // Stage 1B: IWifiManager via ShizukuBinderWrapper
-            val stage1B = invokeShizukuWifiManager(enable = true, trace = trace)
-            if (stage1B != null) {
+            // Stage 2B: IWifiManager via ShizukuBinderWrapper
+            val stage2B = invokeShizukuWifiManager(enable = true, trace = trace)
+            if (stage2B != null) {
                 lastToggleElapsedRealtimeMs = SystemClock.elapsedRealtime()
-                return stage1B
+                return stage2B
             }
 
-            // Stage 1C: Shizuku cmd wifi start-softap using user's saved SoftApConfiguration
-            val stage1C = invokeShizukuCmdWifiSoftAp(trace = trace)
-            if (stage1C != null) {
+            // Stage 2C: Shizuku cmd wifi start-softap using user's saved SoftApConfiguration
+            val stage2C = invokeShizukuCmdWifiSoftAp(trace = trace)
+            if (stage2C != null) {
                 lastToggleElapsedRealtimeMs = SystemClock.elapsedRealtime()
-                return stage1C
+                return stage2C
             }
+        } else if (isShizukuRunning()) {
+            trace.add("Stage 2 (Optional Shizuku): Running — tap 'Authorize Shizuku' if you prefer Shizuku")
         } else {
-            trace.add(
-                if (isShizukuRunning()) "Stage 1 (Shizuku): Waiting for user authorization prompt"
-                else "Stage 1 (Shizuku): Shizuku service not active (falling back to direct APIs)"
-            )
+            trace.add("Stage 2 (Optional Shizuku): Not running (optional fallback)")
         }
 
         // =========================================================================================
-        // STAGE 2, 3, 4: Direct HiddenApiBypass Reflection (Requires WRITE_SETTINGS)
+        // STAGE 3: Direct HiddenApiBypass Reflection (Requires WRITE_SETTINGS)
         // =========================================================================================
         if (hasWriteSettingsPermission()) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val stage2 = invokeTetheringManagerStartTethering(trace)
-                if (stage2 != null) {
+                val stage3A = invokeTetheringManagerStartTethering(trace)
+                if (stage3A != null) {
                     lastToggleElapsedRealtimeMs = SystemClock.elapsedRealtime()
-                    return stage2
+                    return stage3A
                 }
             }
 
-            val stage3 = invokeXiaomiWifiManagerSoftAp(enable = true, trace = trace)
-            if (stage3 != null) {
+            val stage3B = invokeXiaomiWifiManagerSoftAp(enable = true, trace = trace)
+            if (stage3B != null) {
                 lastToggleElapsedRealtimeMs = SystemClock.elapsedRealtime()
-                return stage3
+                return stage3B
             }
 
-            val stage4 = invokeConnectivityManagerStartTethering(trace)
-            if (stage4 != null) {
+            val stage3C = invokeConnectivityManagerStartTethering(trace)
+            if (stage3C != null) {
                 lastToggleElapsedRealtimeMs = SystemClock.elapsedRealtime()
-                return stage4
+                return stage3C
             }
         } else {
-            trace.add("Stages 2–4 (Direct API): Skipped because WRITE_SETTINGS is not granted")
+            trace.add("Stage 3 (Direct API): Skipped because WRITE_SETTINGS is not granted")
         }
 
-        if (!hasWriteSettingsPermission() && !hasShizukuPermission()) {
+        if (!hasWriteSettingsPermission() && !builtInActive && !hasShizukuPermission()) {
             return HotspotResult.PermissionRequired(
-                missingPermission = "Shizuku or WRITE_SETTINGS",
-                instructions = "On Xiaomi 13 Ultra (HyperOS), start the free Shizuku app (Wireless Debugging mode) and tap 'Authorize Shizuku' in the top banner.",
+                missingPermission = "Built-In Hotspot Engine",
+                instructions = "Tap 'Pair via Wireless Debugging' in the Built-In Hotspot Engine card above to enable native UID 2000 hotspot control on Xiaomi 13 Ultra.",
                 stageTrace = trace
             )
         }
@@ -307,6 +338,24 @@ class HotspotController(private val context: Context) {
             )
         }
 
+        // Stage 1 (Primary): Built-In Wireless Debugging UID 2000 Engine
+        if (isBuiltInDaemonActive()) {
+            val daemonRes = BuiltInAdbManager.sendHotspotCommandBlocking(context, enable = false)
+            if (daemonRes.success && waitForHotspotState(targetEnabled = false, timeoutMs = 2_400L)) {
+                lastToggleElapsedRealtimeMs = SystemClock.elapsedRealtime()
+                trace.add("Stage 1 (Built-In UID 2000 Engine): Confirmed OFF (${daemonRes.response})")
+                return HotspotResult.Success(
+                    enabled = false,
+                    engineUsed = "Built-In UID 2000 Engine",
+                    message = "Mobile Hotspot turned OFF via Built-In UID 2000 Engine.",
+                    stageTrace = trace
+                )
+            } else {
+                trace.add("Stage 1 (Built-In UID 2000 Engine.stop): ${daemonRes.response}")
+            }
+        }
+
+        // Stage 2 (Optional Fallback): External Shizuku
         if (hasShizukuPermission()) {
             val stage1A = invokeShizukuTetheringConnector(enable = false, trace = trace)
             if (stage1A != null) {
@@ -484,6 +533,16 @@ class HotspotController(private val context: Context) {
                     )
                     setEntitlement.isAccessible = true
                     setEntitlement.invoke(builderInstance, false)
+                }
+
+                runCatching {
+                    val setExempt = HiddenApiBypass.getDeclaredMethod(
+                        requestBuilderClass,
+                        "setExemptFromEntitlementCheck",
+                        Boolean::class.javaPrimitiveType
+                    )
+                    setExempt.isAccessible = true
+                    setExempt.invoke(builderInstance, true)
                 }
 
                 val buildMethod = HiddenApiBypass.getDeclaredMethod(requestBuilderClass, "build")
@@ -998,23 +1057,21 @@ class HotspotController(private val context: Context) {
     }
 
     /**
-     * Stage 4: `ConnectivityManager.startTethering` using `sun.misc.Unsafe.allocateInstance`
-     * to provide a non-null `OnStartTetheringCallback` object AND verifying physical Wi-Fi AP state.
+     * Stage 4: Legacy Android 10 (API 29) `ConnectivityManager.startTethering` fallback.
+     * On Android 11+ (API 30+), `ConnectivityManager` delegates to `TetheringManager` (Stage 2)
+     * and ART prohibits instantiating the abstract `OnStartTetheringCallback` class.
      */
     private fun invokeConnectivityManagerStartTethering(
         trace: MutableList<String>
     ): HotspotResult.Success? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            trace.add("Stage 4 (ConnectivityManager): Delegated to Stage 2 on Android ${Build.VERSION.RELEASE}")
+            return null
+        }
+
         return try {
             val callbackClass = Class.forName("android.net.ConnectivityManager\$OnStartTetheringCallback")
             val handler = Handler(Looper.getMainLooper())
-
-            val unsafeClass = Class.forName("sun.misc.Unsafe")
-            val theUnsafeField = unsafeClass.getDeclaredField("theUnsafe")
-            theUnsafeField.isAccessible = true
-            val unsafeInstance = theUnsafeField.get(null)
-            val allocateInstanceMethod = unsafeClass.getDeclaredMethod("allocateInstance", Class::class.java)
-            val nonNullCallback = allocateInstanceMethod.invoke(unsafeInstance, callbackClass)
-
             val startTetheringMethod = HiddenApiBypass.getDeclaredMethod(
                 ConnectivityManager::class.java,
                 "startTethering",
@@ -1028,7 +1085,7 @@ class HotspotController(private val context: Context) {
                 connectivityManager,
                 TETHERING_WIFI,
                 false,
-                nonNullCallback,
+                null,
                 handler
             )
 
@@ -1057,16 +1114,17 @@ class HotspotController(private val context: Context) {
     ): HotspotResult.RestrictedError {
         val isXiaomi = SecurityValidator.isXiaomiHyperOsDevice()
         val shizukuRunning = isShizukuRunning()
+        val builtInActive = isBuiltInDaemonActive()
 
         val reason = when {
+            builtInActive ->
+                "Built-In Engine responded but HyperOS kept hotspot unchanged (${throwable.message ?: throwable.javaClass.simpleName}). " +
+                    "Verify 'USB debugging (Security settings)' is enabled in Developer Options."
             shizukuRunning && !hasShizukuPermission() ->
-                "Shizuku is running on your Xiaomi 13 Ultra! Tap 'Authorize Shizuku' in the banner above and accept the prompt."
-            !shizukuRunning ->
-                "Xiaomi 13 Ultra (HyperOS) blocked unprivileged tethering (Error 14: TETHER_PRIVILEGED). " +
-                    "Start the free Shizuku app (Wireless Debugging mode) and tap 'Authorize Shizuku' above."
+                "Start the Built-In Hotspot Engine above (no external app needed), or tap 'Authorize Shizuku' to use your running Shizuku service."
             else ->
-                "Hotspot toggle blocked (${throwable.message ?: throwable.javaClass.simpleName}). " +
-                    "Verify Shizuku is running in Wireless Debugging mode."
+                "Xiaomi 13 Ultra (HyperOS) blocked unprivileged tethering (Error 14: TETHER_PRIVILEGED). " +
+                    "Tap 'Pair via Wireless Debugging' (or 'Start Engine Now') in the Built-In Hotspot Engine card above."
         }
 
         return HotspotResult.RestrictedError(

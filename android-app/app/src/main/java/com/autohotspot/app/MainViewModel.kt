@@ -35,7 +35,6 @@ data class PairedBluetoothDevice(
 enum class MissingRequirement {
     BLUETOOTH_CONNECT,
     POST_NOTIFICATIONS,
-    SHIZUKU_PRIVILEGE,
     WRITE_SETTINGS,
     BATTERY_OPTIMIZATION
 }
@@ -55,6 +54,10 @@ data class AutoHotspotUiState(
     val lastEventMessage: String = "Ready",
     val stageTrace: List<String> = emptyList(),
     val isXiaomiHyperOs: Boolean = SecurityValidator.isXiaomiHyperOsDevice(),
+    val isBuiltInAdbPaired: Boolean = false,
+    val isBuiltInDaemonActive: Boolean = false,
+    val pairingState: WirelessPairingService.PairingUiState = WirelessPairingService.PairingUiState.Idle,
+    val isShizukuInstalled: Boolean = false,
     val isShizukuRunning: Boolean = false,
     val isShizukuAuthorized: Boolean = false,
     val missingRequirements: List<MissingRequirement> = emptyList(),
@@ -70,11 +73,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pairedDevices = MutableStateFlow<List<PairedBluetoothDevice>>(emptyList())
     private val _missingRequirements = MutableStateFlow<List<MissingRequirement>>(emptyList())
     private val _isTestingHotspot = MutableStateFlow(false)
+    private val _isBuiltInDaemonActive = MutableStateFlow(false)
+    private val _statusRefreshTick = MutableStateFlow(0)
 
     private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+        _statusRefreshTick.value += 1
         if (grantResult == PackageManager.PERMISSION_GRANTED) {
             refreshPermissionsAndBondedDevices()
         }
+    }
+
+    private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener {
+        _statusRefreshTick.value += 1
+        refreshPermissionsAndBondedDevices()
+    }
+
+    private val shizukuBinderDeadListener = Shizuku.OnBinderDeadListener {
+        _statusRefreshTick.value += 1
+        refreshPermissionsAndBondedDevices()
     }
 
     private val bondStateReceiver = object : BroadcastReceiver() {
@@ -90,13 +106,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val engineAuxFlow = combine(
+        _isTestingHotspot,
+        _isBuiltInDaemonActive,
+        WirelessPairingService.state,
+        _statusRefreshTick
+    ) { testing, daemonActive, pairingState, _ ->
+        Triple(testing, daemonActive, pairingState)
+    }
+
     val uiState: StateFlow<AutoHotspotUiState> = combine(
         preferencesRepository.preferencesFlow,
         BluetoothMonitorService.liveStatus,
         _pairedDevices,
         _missingRequirements,
-        _isTestingHotspot
-    ) { prefs, serviceStatus, paired, missing, isTesting ->
+        engineAuxFlow
+    ) { prefs, serviceStatus, paired, missing, (isTesting, daemonActive, pairingState) ->
         val actualHotspotOn = hotspotController.isHotspotEnabled()
 
         AutoHotspotUiState(
@@ -114,6 +139,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastEventMessage = serviceStatus.lastEventMessage,
             stageTrace = serviceStatus.stageTrace,
             isXiaomiHyperOs = SecurityValidator.isXiaomiHyperOsDevice(),
+            isBuiltInAdbPaired = prefs.isBuiltInAdbPaired,
+            isBuiltInDaemonActive = daemonActive,
+            pairingState = pairingState,
+            isShizukuInstalled = hotspotController.isShizukuInstalled(),
             isShizukuRunning = hotspotController.isShizukuRunning(),
             isShizukuAuthorized = hotspotController.hasShizukuPermission(),
             missingRequirements = missing,
@@ -126,7 +155,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
-        runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
+        runCatching {
+            Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
+            Shizuku.addBinderReceivedListenerSticky(shizukuBinderReceivedListener)
+            Shizuku.addBinderDeadListener(shizukuBinderDeadListener)
+        }
+        viewModelScope.launch {
+            WirelessPairingService.state.collect { state ->
+                if (state is WirelessPairingService.PairingUiState.Success) {
+                    refreshBuiltInDaemonStatus()
+                }
+            }
+        }
         refreshPermissionsAndBondedDevices()
         registerBondStateReceiver()
     }
@@ -148,16 +188,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         runCatching { appContext.unregisterReceiver(bondStateReceiver) }
-        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
+        runCatching {
+            Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
+            Shizuku.removeBinderReceivedListener(shizukuBinderReceivedListener)
+            Shizuku.removeBinderDeadListener(shizukuBinderDeadListener)
+        }
         super.onCleared()
     }
 
     fun refreshPermissionsAndBondedDevices() {
-        checkMissingRequirements()
+        _statusRefreshTick.value += 1
         loadBondedBluetoothDevices()
+        refreshBuiltInDaemonStatus()
     }
 
-    private fun checkMissingRequirements() {
+    private fun refreshBuiltInDaemonStatus() {
+        viewModelScope.launch {
+            val alive = withContext(Dispatchers.IO) {
+                BuiltInAdbManager.isDaemonAliveBlocking(appContext)
+            }
+            _isBuiltInDaemonActive.value = alive
+            if (alive) {
+                BluetoothMonitorService.dismissRebootReminder(appContext)
+            }
+            checkMissingRequirements(builtInActive = alive)
+        }
+    }
+
+    private fun checkMissingRequirements(builtInActive: Boolean = _isBuiltInDaemonActive.value) {
         val missing = mutableListOf<MissingRequirement>()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -180,12 +238,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val shizukuAuthorized = hotspotController.hasShizukuPermission()
-        if ((SecurityValidator.isXiaomiHyperOsDevice() || hotspotController.isShizukuRunning()) && !shizukuAuthorized) {
-            missing.add(MissingRequirement.SHIZUKU_PRIVILEGE)
-        }
-
-        if (!Settings.System.canWrite(appContext) && !shizukuAuthorized) {
+        val hasPrivilegedEngine = builtInActive || hotspotController.hasShizukuPermission()
+        if (!Settings.System.canWrite(appContext) && !hasPrivilegedEngine) {
             missing.add(MissingRequirement.WRITE_SETTINGS)
         }
 
@@ -227,6 +281,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _pairedDevices.value = bonded
     }
 
+    fun startWirelessPairing() {
+        WirelessPairingService.startPairing(appContext)
+    }
+
+    fun reconnectBuiltInEngine() {
+        WirelessPairingService.connectAndStartDaemon(appContext)
+    }
+
+    fun cancelWirelessPairing() {
+        WirelessPairingService.cancelPairing(appContext)
+    }
+
     fun requestShizukuAuthorization() {
         hotspotController.requestShizukuPermission()
     }
@@ -249,7 +315,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     preferencesRepository.setWasEnabledByAutomation(result.enabled)
                 } else {
                     preferencesRepository.setSetupBannerDismissed(false)
-                    checkMissingRequirements()
+                    refreshBuiltInDaemonStatus()
                 }
 
                 BluetoothMonitorService.recordDiagnosticResult(

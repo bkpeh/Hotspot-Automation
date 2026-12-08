@@ -1,12 +1,21 @@
-# Keep HiddenApiBypass, Shizuku, and HotspotController reflection targets intact in release builds
+# Keep HiddenApiBypass, Built-in UID 2000 Daemon, Shizuku, and HotspotController reflection targets intact
 -keep class org.lsposed.hiddenapibypass.** { *; }
 -keep class rikka.shizuku.** { *; }
+-keep class io.github.muntashirakon.adb.** { *; }
+-keep class org.conscrypt.** { *; }
+-keep class com.autohotspot.app.PrivilegedHotspotDaemon { *; }
+-keep class com.autohotspot.app.PrivilegedHotspotDaemon$* { *; }
+-keep class com.autohotspot.app.BuiltInAdbManager { *; }
 -keep class com.autohotspot.app.HotspotController { *; }
 -keep class com.autohotspot.app.HotspotController$* { *; }
 -keep class com.autohotspot.app.SecurityValidator { *; }
 -keep class com.autohotspot.app.SecurityValidator$* { *; }
 -keep class com.autohotspot.app.BluetoothMonitorService { *; }
+-keep class com.autohotspot.app.WirelessPairingService { *; }
+-keep class com.autohotspot.app.WirelessPairingReplyReceiver { *; }
 -keep class com.autohotspot.app.BootCompletedReceiver { *; }
 -dontwarn android.net.TetheringManager**
 -dontwarn android.net.ConnectivityManager**
 -dontwarn rikka.shizuku.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**

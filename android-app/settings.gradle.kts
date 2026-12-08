@@ -17,6 +17,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Required for libadb-android (in-app Wireless Debugging ADB-over-TLS client)
+        maven { url = uri("https://jitpack.io") }
     }
 }
 

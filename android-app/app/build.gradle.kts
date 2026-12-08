@@ -28,8 +28,8 @@ android {
         applicationId = "com.autohotspot.app"
         minSdk = 29 // Android 10
         targetSdk = 35 // Android 15
-        versionCode = 4
-        versionName = "1.3.1"
+        versionCode = 6
+        versionName = "2.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -81,6 +81,7 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "/META-INF/versions/9/OSGI-INF/MANIFEST.MF"
         }
     }
 }
@@ -109,10 +110,16 @@ dependencies {
     // Kotlin Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Hidden API Bypass (allows reflection on TetheringManager & Xiaomi WifiManager#startSoftAp on API 29-35)
+    // Hidden API Bypass (allows reflection on ITetheringConnector, TetheringManager & WifiManager on API 29-35)
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")
 
-    // Shizuku API (Enables UID 2000 TETHER_PRIVILEGED hotspot toggling on Xiaomi 13 Ultra HyperOS & Android 14/15)
+    // Built-In Wireless Debugging (ADB-over-TLS + SPAKE2+ Pairing) Engine — Primary for Xiaomi 13 Ultra HyperOS
+    implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
+    implementation("org.conscrypt:conscrypt-android:2.5.3")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+
+    // Optional External Shizuku API Fallback (Stage 2)
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 
