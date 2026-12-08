@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import rikka.shizuku.Shizuku
 
 data class PairedBluetoothDevice(
     val name: String,
@@ -32,6 +33,7 @@ data class PairedBluetoothDevice(
 enum class MissingRequirement {
     BLUETOOTH_CONNECT,
     POST_NOTIFICATIONS,
+    SHIZUKU_PRIVILEGE,
     WRITE_SETTINGS,
     BATTERY_OPTIMIZATION
 }
@@ -46,7 +48,11 @@ data class AutoHotspotUiState(
     val isHotspotActive: Boolean = false,
     val activeDebounceRemainingSec: Int? = null,
     val manualOverrideProtected: Boolean = false,
+    val activeEngine: String = "Idle",
     val lastEventMessage: String = "Ready",
+    val isXiaomiHyperOs: Boolean = SecurityValidator.isXiaomiHyperOsDevice(),
+    val isShizukuRunning: Boolean = false,
+    val isShizukuAuthorized: Boolean = false,
     val missingRequirements: List<MissingRequirement> = emptyList(),
     val isSetupBannerDismissed: Boolean = false
 )
@@ -55,11 +61,10 @@ data class AutoHotspotUiState(
  * Clean MVVM ViewModel coordinating:
  *  - Automatic real-time detection of newly paired/unpaired Bluetooth devices via
  *    `BluetoothDevice.ACTION_BOND_STATE_CHANGED` & `BluetoothAdapter.ACTION_STATE_CHANGED`
- *  - Paired Bluetooth devices list (`BluetoothAdapter.bondedDevices`)
+ *  - Paired Bluetooth devices list (`BluetoothAdapter.bondedDevices`) with OWASP A03 sanitization
  *  - Persistent user preferences via [PreferencesRepository]
  *  - Live connection & hotspot telemetry from [BluetoothMonitorService]
- *  - Runtime permission & system setting diagnostics (`BLUETOOTH_CONNECT`, `POST_NOTIFICATIONS`,
- *    `WRITE_SETTINGS`, and Battery Optimization exemption)
+ *  - Xiaomi 13 Ultra (HyperOS) Shizuku & runtime permission diagnostics
  */
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -70,14 +75,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pairedDevices = MutableStateFlow<List<PairedBluetoothDevice>>(emptyList())
     private val _missingRequirements = MutableStateFlow<List<MissingRequirement>>(emptyList())
 
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+        if (grantResult == PackageManager.PERMISSION_GRANTED) {
+            refreshPermissionsAndBondedDevices()
+        }
+    }
+
     /**
      * Automatically detects when a new Bluetooth device is paired/unpaired (`ACTION_BOND_STATE_CHANGED`)
-     * or when the Bluetooth radio is toggled (`ACTION_STATE_CHANGED`), updating `_pairedDevices`
-     * immediately without requiring the user to tap the manual refresh icon.
+     * or when the Bluetooth radio is toggled (`ACTION_STATE_CHANGED`).
+     * OWASP A01: Verifies action against [SecurityValidator.isTrustedBluetoothSystemAction].
      */
     private val bondStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            when (intent.action) {
+            val action = intent.action
+            if (!SecurityValidator.isTrustedBluetoothSystemAction(action)) return
+            when (action) {
                 BluetoothDevice.ACTION_BOND_STATE_CHANGED,
                 BluetoothAdapter.ACTION_STATE_CHANGED -> {
                     loadBondedBluetoothDevices()
@@ -108,7 +121,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isHotspotActive = actualHotspotOn,
             activeDebounceRemainingSec = serviceStatus.activeDebounceRemainingSec,
             manualOverrideProtected = serviceStatus.manualOverrideProtected,
+            activeEngine = serviceStatus.activeEngine,
             lastEventMessage = serviceStatus.lastEventMessage,
+            isXiaomiHyperOs = SecurityValidator.isXiaomiHyperOsDevice(),
+            isShizukuRunning = hotspotController.isShizukuRunning(),
+            isShizukuAuthorized = hotspotController.hasShizukuPermission(),
             missingRequirements = missing,
             isSetupBannerDismissed = prefs.setupBannerDismissed
         )
@@ -119,10 +136,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
         refreshPermissionsAndBondedDevices()
         registerBondStateReceiver()
     }
 
+    /**
+     * OWASP A01 Hardening: Requires `Manifest.permission.BLUETOOTH` from the broadcaster.
+     */
     private fun registerBondStateReceiver() {
         val filter = IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
@@ -132,19 +153,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             appContext,
             bondStateReceiver,
             filter,
+            Manifest.permission.BLUETOOTH,
+            null,
             ContextCompat.RECEIVER_EXPORTED
         )
     }
 
     override fun onCleared() {
         runCatching { appContext.unregisterReceiver(bondStateReceiver) }
+        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
         super.onCleared()
     }
 
-    /**
-     * Refreshes runtime permission status and bonded Bluetooth devices whenever the Activity
-     * resumes or permissions are granted.
-     */
     fun refreshPermissionsAndBondedDevices() {
         checkMissingRequirements()
         loadBondedBluetoothDevices()
@@ -175,12 +195,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // 3. WRITE_SETTINGS (Required for ConnectivityManager / TetheringManager reflection)
-        if (!Settings.System.canWrite(appContext)) {
+        // 3. On Xiaomi 13 Ultra / Xiaomi HyperOS (or if Shizuku is running), check Shizuku authorization
+        val shizukuAuthorized = hotspotController.hasShizukuPermission()
+        if ((SecurityValidator.isXiaomiHyperOsDevice() || hotspotController.isShizukuRunning()) && !shizukuAuthorized) {
+            missing.add(MissingRequirement.SHIZUKU_PRIVILEGE)
+        }
+
+        // 4. WRITE_SETTINGS (Required when Shizuku is not authorized)
+        if (!Settings.System.canWrite(appContext) && !shizukuAuthorized) {
             missing.add(MissingRequirement.WRITE_SETTINGS)
         }
 
-        // 4. Battery Optimization Exemption (Ensures Foreground Service isn't killed by OEM Doze)
+        // 5. Battery Optimization Exemption (Ensures Foreground Service isn't killed by Xiaomi HyperOS / Doze)
         val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
         if (powerManager != null && !powerManager.isIgnoringBatteryOptimizations(appContext.packageName)) {
             missing.add(MissingRequirement.BATTERY_OPTIMIZATION)
@@ -207,15 +233,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val bluetoothManager = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         val bonded = bluetoothManager?.adapter?.bondedDevices.orEmpty()
+            .filter { SecurityValidator.isValidMacAddress(it.address) }
             .map { device ->
                 PairedBluetoothDevice(
-                    name = device.name?.takeIf { it.isNotBlank() } ?: "Unknown Bluetooth Device",
-                    address = device.address
+                    name = SecurityValidator.sanitizeDeviceName(device.name),
+                    address = device.address.trim().uppercase()
                 )
             }
             .sortedBy { it.name.lowercase() }
 
         _pairedDevices.value = bonded
+    }
+
+    fun requestShizukuAuthorization() {
+        hotspotController.requestShizukuPermission()
+    }
+
+    fun testHotspotToggleNow() {
+        BluetoothMonitorService.testHotspotToggleNow(appContext)
     }
 
     fun setAutomationEnabled(enabled: Boolean) {
@@ -231,14 +266,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTargetDevice(device: PairedBluetoothDevice) {
         viewModelScope.launch {
-            preferencesRepository.setTargetDevice(
+            val saved = preferencesRepository.setTargetDevice(
                 name = device.name,
                 macAddress = device.address
             )
+            if (!saved) return@launch
+
             val snapshot = preferencesRepository.getSnapshot()
             if (snapshot.isAutomationEnabled) {
                 val refreshIntent = Intent(appContext, BluetoothMonitorService::class.java).apply {
                     action = BluetoothMonitorService.ACTION_REFRESH_TARGET
+                    setPackage(appContext.packageName)
                 }
                 ContextCompat.startForegroundService(appContext, refreshIntent)
             }
@@ -254,12 +292,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissSetupBanner() {
         viewModelScope.launch {
             preferencesRepository.setSetupBannerDismissed(true)
-        }
-    }
-
-    fun restoreSetupBanner() {
-        viewModelScope.launch {
-            preferencesRepository.setSetupBannerDismissed(false)
         }
     }
 }

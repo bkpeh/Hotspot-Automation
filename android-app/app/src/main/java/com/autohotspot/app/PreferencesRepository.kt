@@ -35,6 +35,10 @@ data class AutoHotspotPreferences(
  * Repository managing persistent storage for target Bluetooth device selection,
  * automation master switch, configurable disconnect debounce delay, and the
  * manual override guard flag ([wasEnabledByAutomation]).
+ *
+ * OWASP A03 & A08 Hardening:
+ * - Strictly validates IEEE 802.3 MAC address format and sanitizes device names before persisting
+ *   or reading from DataStore.
  */
 class PreferencesRepository(private val context: Context) {
 
@@ -56,11 +60,24 @@ class PreferencesRepository(private val context: Context) {
             }
         }
         .map { prefs ->
+            val rawAddress = prefs[Keys.TARGET_DEVICE_ADDRESS].orEmpty()
+            val validAddress = if (SecurityValidator.isValidMacAddress(rawAddress)) {
+                rawAddress.trim().uppercase()
+            } else {
+                ""
+            }
+            val rawName = prefs[Keys.TARGET_DEVICE_NAME].orEmpty()
+            val sanitizedName = if (rawName.isNotBlank()) {
+                SecurityValidator.sanitizeDeviceName(rawName)
+            } else {
+                ""
+            }
+
             AutoHotspotPreferences(
                 isAutomationEnabled = prefs[Keys.AUTOMATION_ENABLED] ?: false,
-                targetDeviceName = prefs[Keys.TARGET_DEVICE_NAME] ?: "",
-                targetDeviceAddress = prefs[Keys.TARGET_DEVICE_ADDRESS] ?: "",
-                disconnectDebounceSeconds = prefs[Keys.DISCONNECT_DEBOUNCE_SECONDS] ?: 5L,
+                targetDeviceName = sanitizedName,
+                targetDeviceAddress = validAddress,
+                disconnectDebounceSeconds = (prefs[Keys.DISCONNECT_DEBOUNCE_SECONDS] ?: 5L).coerceIn(1L, 60L),
                 wasEnabledByAutomation = prefs[Keys.WAS_ENABLED_BY_AUTOMATION] ?: false,
                 setupBannerDismissed = prefs[Keys.SETUP_BANNER_DISMISSED] ?: false
             )
@@ -74,11 +91,22 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun setTargetDevice(name: String, macAddress: String) {
-        context.dataStore.edit { prefs ->
-            prefs[Keys.TARGET_DEVICE_NAME] = name
-            prefs[Keys.TARGET_DEVICE_ADDRESS] = macAddress
+    /**
+     * Validates [macAddress] against strict EUI-48 format and sanitizes [name] before saving
+     * (OWASP A03 Input Validation).
+     */
+    suspend fun setTargetDevice(name: String, macAddress: String): Boolean {
+        if (!SecurityValidator.isValidMacAddress(macAddress)) {
+            return false
         }
+        val cleanName = SecurityValidator.sanitizeDeviceName(name)
+        val cleanMac = macAddress.trim().uppercase()
+
+        context.dataStore.edit { prefs ->
+            prefs[Keys.TARGET_DEVICE_NAME] = cleanName
+            prefs[Keys.TARGET_DEVICE_ADDRESS] = cleanMac
+        }
+        return true
     }
 
     suspend fun setDisconnectDebounceSeconds(seconds: Long) {

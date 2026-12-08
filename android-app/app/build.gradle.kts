@@ -12,8 +12,8 @@ android {
         applicationId = "com.autohotspot.app"
         minSdk = 29 // Android 10
         targetSdk = 35 // Android 15
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -54,7 +54,7 @@ android {
 }
 
 dependencies {
-    // Core AndroidX & Lifecycle
+    // Core AndroidX & Lifecycle (Pinned exact versions - OWASP A08 Software Integrity)
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
@@ -77,8 +77,12 @@ dependencies {
     // Kotlin Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Hidden API Bypass (allows reflection on ConnectivityManager.startTethering on API 29-35)
+    // Hidden API Bypass (allows reflection on TetheringManager & Xiaomi WifiManager#startSoftAp on API 29-35)
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")
+
+    // Shizuku API (Enables UID 2000 TETHER_PRIVILEGED hotspot toggling on Xiaomi 13 Ultra HyperOS & Android 14/15)
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

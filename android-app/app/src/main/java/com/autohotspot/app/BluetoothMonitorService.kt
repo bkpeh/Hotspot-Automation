@@ -6,8 +6,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
@@ -33,16 +35,24 @@ import kotlinx.coroutines.launch
 
 /**
  * Foreground Service (`foregroundServiceType="connectedDevice"`) that monitors real-time
- * Bluetooth ACL connection/disconnection broadcasts for the user's selected target device
- * and automates Mobile Hotspot toggling.
+ * Bluetooth ACL + A2DP + Hands-Free HFP connection/disconnection broadcasts for the user's
+ * selected target device (including **Tesla Dual-Bluetooth** Infotainment + Phone Key BLE)
+ * and automates Mobile Hotspot toggling on **Xiaomi 13 Ultra (HyperOS)** and Android 10–15.
  *
- * Key Resilience Features:
- *  - Initial Connection State Check: Queries connected A2DP / HEADSET / GATT profiles and bonded
- *    device reflection (`isConnected`) immediately when the service starts.
- *  - 5-Second Configurable Disconnect Debounce: Cancels pending shutdown if the target Bluetooth
- *    device reconnects before the timer expires.
- *  - Manual Override Guard: Never disables the Mobile Hotspot on Bluetooth disconnect if the user
- *    manually turned the hotspot ON while Bluetooth was already disconnected.
+ * Why Tesla Vehicles Require Multi-Profile Monitoring:
+ *  - Tesla vehicles expose both a BLE Phone Key (GATT) that connects when you walk near the car
+ *    and a Classic Bluetooth Infotainment profile (A2DP audio + HFP hands-free) that connects when
+ *    you open the door and the center touchscreen wakes up.
+ *  - On Xiaomi HyperOS, when the BLE link is already active, opening the Tesla door broadcasts
+ *    `BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED` and `BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED`
+ *    rather than a fresh `ACTION_ACL_CONNECTED`. Listening to all three guarantees instant detection!
+ *
+ * OWASP Security Hardening:
+ *  - A01 (Broken Access Control / Anti-Spoofing): Dynamic receiver requires `"android.permission.BLUETOOTH"`
+ *    from the sender, validates the action against [SecurityValidator.isTrustedBluetoothSystemAction],
+ *    and cross-verifies actual hardware connection state before toggling the hotspot.
+ *  - A09 (Security Logging): Redacts all Bluetooth MAC addresses via [SecurityValidator.redactMacAddress]
+ *    so vehicle identifiers are never written in cleartext to Android system `logcat`.
  */
 class BluetoothMonitorService : LifecycleService() {
 
@@ -52,6 +62,7 @@ class BluetoothMonitorService : LifecycleService() {
         val isHotspotActive: Boolean = false,
         val activeDebounceRemainingSec: Int? = null,
         val manualOverrideProtected: Boolean = false,
+        val activeEngine: String = "Idle",
         val lastEventMessage: String = "Idle"
     )
 
@@ -63,6 +74,7 @@ class BluetoothMonitorService : LifecycleService() {
         const val ACTION_START_MONITORING = "com.autohotspot.app.action.START_MONITORING"
         const val ACTION_STOP_MONITORING = "com.autohotspot.app.action.STOP_MONITORING"
         const val ACTION_REFRESH_TARGET = "com.autohotspot.app.action.REFRESH_TARGET"
+        const val ACTION_TEST_HOTSPOT_NOW = "com.autohotspot.app.action.TEST_HOTSPOT_NOW"
 
         private val _liveStatus = MutableStateFlow(LiveServiceStatus())
         val liveStatus: StateFlow<LiveServiceStatus> = _liveStatus.asStateFlow()
@@ -70,6 +82,7 @@ class BluetoothMonitorService : LifecycleService() {
         fun start(context: Context) {
             val intent = Intent(context, BluetoothMonitorService::class.java).apply {
                 action = ACTION_START_MONITORING
+                setPackage(context.packageName)
             }
             ContextCompat.startForegroundService(context, intent)
         }
@@ -77,8 +90,17 @@ class BluetoothMonitorService : LifecycleService() {
         fun stop(context: Context) {
             val intent = Intent(context, BluetoothMonitorService::class.java).apply {
                 action = ACTION_STOP_MONITORING
+                setPackage(context.packageName)
             }
             context.startService(intent)
+        }
+
+        fun testHotspotToggleNow(context: Context) {
+            val intent = Intent(context, BluetoothMonitorService::class.java).apply {
+                action = ACTION_TEST_HOTSPOT_NOW
+                setPackage(context.packageName)
+            }
+            ContextCompat.startForegroundService(context, intent)
         }
     }
 
@@ -97,11 +119,27 @@ class BluetoothMonitorService : LifecycleService() {
     }
 
     /**
-     * BroadcastReceiver listening for low-level ACL link connection and disconnection events.
+     * BroadcastReceiver listening for low-level ACL links AND Tesla A2DP / Hands-Free HFP
+     * profile connection state transitions.
      */
-    private val bluetoothAclReceiver = object : BroadcastReceiver() {
+    private val bluetoothConnectionReceiver = object : BroadcastReceiver() {
+        @SuppressLint("MissingPermission")
         override fun onReceive(context: Context, intent: Intent) {
-            val action = intent.action ?: return
+            val action = intent.action
+            // OWASP A01: Reject any action not in the strict system Bluetooth action allowlist
+            if (!SecurityValidator.isTrustedBluetoothSystemAction(action)) {
+                Log.w(TAG, "Rejected untrusted broadcast action")
+                return
+            }
+
+            if (action == BluetoothAdapter.ACTION_STATE_CHANGED) {
+                val adapterState = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                if (adapterState == BluetoothAdapter.STATE_ON) {
+                    lifecycleScope.launch { performInitialStateCheck() }
+                }
+                return
+            }
+
             val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
             } else {
@@ -110,23 +148,64 @@ class BluetoothMonitorService : LifecycleService() {
             }
 
             val eventAddress = device?.address ?: return
+            // OWASP A03: Validate MAC address syntax from incoming Parcelable
+            if (!SecurityValidator.isValidMacAddress(eventAddress)) {
+                return
+            }
+
+            val eventDeviceName = runCatching {
+                if (hasBluetoothConnectPermission()) {
+                    SecurityValidator.sanitizeDeviceName(device.name)
+                } else {
+                    ""
+                }
+            }.getOrDefault("")
 
             lifecycleScope.launch {
                 val prefs = preferencesRepository.getSnapshot()
                 if (!prefs.isAutomationEnabled || prefs.targetDeviceAddress.isBlank()) return@launch
 
-                if (!eventAddress.equals(prefs.targetDeviceAddress, ignoreCase = true)) {
+                // Match by exact MAC address OR by sanitized bonded Tesla vehicle name (handles
+                // Tesla dual-entry BLE Phone Key vs. Classic Infotainment MAC addresses)
+                val isAddressMatch = eventAddress.equals(prefs.targetDeviceAddress, ignoreCase = true)
+                val isTeslaSiblingMatch = prefs.targetDeviceName.isNotBlank() &&
+                    eventDeviceName.equals(prefs.targetDeviceName, ignoreCase = true) &&
+                    isAddressInBondedDevices(eventAddress)
+
+                if (!isAddressMatch && !isTeslaSiblingMatch) {
                     return@launch
                 }
 
+                // OWASP A09: Redact MAC address before logging to logcat
+                val redactedMac = SecurityValidator.redactMacAddress(eventAddress)
+
                 when (action) {
                     BluetoothDevice.ACTION_ACL_CONNECTED -> {
-                        Log.i(TAG, "Target Bluetooth device ACL_CONNECTED: $eventAddress")
+                        Log.i(TAG, "Target Bluetooth ACL_CONNECTED ($redactedMac)")
                         handleTargetDeviceConnected(prefs)
                     }
                     BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
-                        Log.i(TAG, "Target Bluetooth device ACL_DISCONNECTED: $eventAddress")
-                        handleTargetDeviceDisconnected(prefs)
+                        // Cross-verify hardware state before scheduling disconnect (anti-spoofing & dual-profile guard)
+                        if (!isTargetDeviceCurrentlyConnected(prefs.targetDeviceAddress, prefs.targetDeviceName)) {
+                            Log.i(TAG, "Target Bluetooth ACL_DISCONNECTED ($redactedMac)")
+                            handleTargetDeviceDisconnected(prefs)
+                        }
+                    }
+                    BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
+                    BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> {
+                        val profileState = intent.getIntExtra(
+                            BluetoothProfile.EXTRA_STATE,
+                            BluetoothProfile.STATE_DISCONNECTED
+                        )
+                        if (profileState == BluetoothProfile.STATE_CONNECTED) {
+                            Log.i(TAG, "Target Bluetooth Profile STATE_CONNECTED ($redactedMac)")
+                            handleTargetDeviceConnected(prefs)
+                        } else if (profileState == BluetoothProfile.STATE_DISCONNECTED) {
+                            if (!isTargetDeviceCurrentlyConnected(prefs.targetDeviceAddress, prefs.targetDeviceName)) {
+                                Log.i(TAG, "Target Bluetooth Profile STATE_DISCONNECTED ($redactedMac)")
+                                handleTargetDeviceDisconnected(prefs)
+                            }
+                        }
                     }
                 }
             }
@@ -139,7 +218,7 @@ class BluetoothMonitorService : LifecycleService() {
         hotspotController = HotspotController(applicationContext)
         createNotificationChannel()
         registerBluetoothReceiver()
-        startPeriodicHotspotStateSync()
+        startPeriodicStateSync()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -149,6 +228,12 @@ class BluetoothMonitorService : LifecycleService() {
             ACTION_STOP_MONITORING -> {
                 stopMonitoringAndSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_TEST_HOTSPOT_NOW -> {
+                promoteToForeground("Running Xiaomi HyperOS / Hotspot diagnostic...")
+                lifecycleScope.launch {
+                    runHotspotDiagnosticToggle()
+                }
             }
             ACTION_START_MONITORING, ACTION_REFRESH_TARGET, null -> {
                 promoteToForeground("Monitoring target Bluetooth connection")
@@ -192,8 +277,43 @@ class BluetoothMonitorService : LifecycleService() {
     }
 
     /**
-     * Checks whether the target Bluetooth device is ALREADY connected when the service starts
-     * or when the user switches the target device.
+     * One-tap diagnostic test that toggles the hotspot immediately so Xiaomi 13 Ultra users can
+     * verify Shizuku / WRITE_SETTINGS activation without leaving the app.
+     */
+    private suspend fun runHotspotDiagnosticToggle() {
+        val currentlyOn = hotspotController.isHotspotEnabled()
+        val result = if (!currentlyOn) {
+            hotspotController.enableHotspot()
+        } else {
+            hotspotController.disableHotspot()
+        }
+
+        when (result) {
+            is HotspotController.HotspotResult.Success -> {
+                preferencesRepository.setWasEnabledByAutomation(result.enabled)
+                _liveStatus.value = _liveStatus.value.copy(
+                    isHotspotActive = result.enabled,
+                    activeEngine = result.engineUsed,
+                    lastEventMessage = "Diagnostic success (${result.engineUsed}): ${result.message}"
+                )
+                updateNotification("Diagnostic OK (${result.engineUsed}) • Hotspot ${if (result.enabled) "ON" else "OFF"}")
+            }
+            is HotspotController.HotspotResult.PermissionRequired -> {
+                _liveStatus.value = _liveStatus.value.copy(
+                    lastEventMessage = "Diagnostic blocked: ${result.instructions}"
+                )
+            }
+            is HotspotController.HotspotResult.RestrictedError -> {
+                _liveStatus.value = _liveStatus.value.copy(
+                    lastEventMessage = result.reason
+                )
+            }
+        }
+    }
+
+    /**
+     * Checks whether the target Bluetooth device (e.g. Tesla) is ALREADY connected when the
+     * service starts or when the user switches the target device.
      */
     private suspend fun performInitialStateCheck() {
         val prefs = preferencesRepository.getSnapshot()
@@ -209,13 +329,14 @@ class BluetoothMonitorService : LifecycleService() {
             return
         }
 
-        val isCurrentlyConnected = isTargetDeviceCurrentlyConnected(prefs.targetDeviceAddress)
+        val isCurrentlyConnected = isTargetDeviceCurrentlyConnected(
+            targetMacAddress = prefs.targetDeviceAddress,
+            targetDeviceName = prefs.targetDeviceName
+        )
         if (isCurrentlyConnected) {
             Log.i(TAG, "Initial check: Target device ${prefs.targetDeviceName} is already connected.")
             handleTargetDeviceConnected(prefs)
         } else {
-            // If hotspot is already ON while target Bluetooth is disconnected, mark manual override
-            // guard so we never force-disable the user's manually enabled hotspot.
             if (currentHotspotOn && !prefs.wasEnabledByAutomation) {
                 _liveStatus.value = _liveStatus.value.copy(
                     isTargetBluetoothConnected = false,
@@ -245,7 +366,6 @@ class BluetoothMonitorService : LifecycleService() {
 
         val wasAlreadyOn = hotspotController.isHotspotEnabled()
         if (wasAlreadyOn) {
-            // Hotspot was already ON manually before Bluetooth connected; preserve manual override guard
             _liveStatus.value = _liveStatus.value.copy(
                 isTargetBluetoothConnected = true,
                 isHotspotActive = true,
@@ -264,7 +384,8 @@ class BluetoothMonitorService : LifecycleService() {
                     isHotspotActive = true,
                     activeDebounceRemainingSec = null,
                     manualOverrideProtected = false,
-                    lastEventMessage = "${prefs.targetDeviceName} connected → Hotspot turned ON"
+                    activeEngine = result.engineUsed,
+                    lastEventMessage = "${prefs.targetDeviceName} connected → Hotspot ON (${result.engineUsed})"
                 )
                 updateNotification("${prefs.targetDeviceName} Connected • Hotspot ON")
             }
@@ -284,7 +405,7 @@ class BluetoothMonitorService : LifecycleService() {
                     activeDebounceRemainingSec = null,
                     lastEventMessage = result.reason
                 )
-                updateNotification("Hotspot blocked by OEM — see Setup instructions")
+                updateNotification("Xiaomi/OEM restriction — authorize Shizuku in AutoHotspot")
             }
         }
     }
@@ -340,7 +461,7 @@ class BluetoothMonitorService : LifecycleService() {
             }
 
             // Re-verify connection state after debounce expires
-            if (isTargetDeviceCurrentlyConnected(latestPrefs.targetDeviceAddress)) {
+            if (isTargetDeviceCurrentlyConnected(latestPrefs.targetDeviceAddress, latestPrefs.targetDeviceName)) {
                 _liveStatus.value = _liveStatus.value.copy(
                     isTargetBluetoothConnected = true,
                     activeDebounceRemainingSec = null,
@@ -357,7 +478,8 @@ class BluetoothMonitorService : LifecycleService() {
                         isHotspotActive = false,
                         activeDebounceRemainingSec = null,
                         manualOverrideProtected = false,
-                        lastEventMessage = "Debounce elapsed → Hotspot turned OFF"
+                        activeEngine = result.engineUsed,
+                        lastEventMessage = "Debounce elapsed → Hotspot turned OFF (${result.engineUsed})"
                     )
                     updateNotification("Waiting for ${latestPrefs.targetDeviceName} • Hotspot OFF")
                 }
@@ -378,17 +500,29 @@ class BluetoothMonitorService : LifecycleService() {
     }
 
     /**
-     * Periodically polls `HotspotController.isHotspotEnabled()` every 3 seconds so if the user
-     * manually toggles the Mobile Hotspot from Quick Settings while Bluetooth is disconnected,
-     * the Manual Override Guard and UI state stay in sync.
+     * Periodically polls both `HotspotController.isHotspotEnabled()` AND active Bluetooth connection
+     * state every 3 seconds. On Xiaomi HyperOS + Tesla, this also catches silent BLE/A2DP reconnections
+     * if MIUI battery saver delayed a broadcast intent.
      */
-    private fun startPeriodicHotspotStateSync() {
+    private fun startPeriodicStateSync() {
         hotspotPollingJob?.cancel()
         hotspotPollingJob = lifecycleScope.launch {
             while (isActive) {
                 val actualHotspotOn = hotspotController.isHotspotEnabled()
                 val prefs = preferencesRepository.getSnapshot()
                 val current = _liveStatus.value
+
+                if (prefs.isAutomationEnabled && prefs.targetDeviceAddress.isNotBlank()) {
+                    val actualBtConnected = isTargetDeviceCurrentlyConnected(
+                        prefs.targetDeviceAddress,
+                        prefs.targetDeviceName
+                    )
+                    if (actualBtConnected && !current.isTargetBluetoothConnected) {
+                        handleTargetDeviceConnected(prefs)
+                        delay(3_000L)
+                        continue
+                    }
+                }
 
                 // Detect manual user turn-on while Bluetooth is disconnected
                 if (actualHotspotOn && !current.isTargetBluetoothConnected && !prefs.wasEnabledByAutomation) {
@@ -397,7 +531,6 @@ class BluetoothMonitorService : LifecycleService() {
                         manualOverrideProtected = true
                     )
                 } else if (!actualHotspotOn && prefs.wasEnabledByAutomation) {
-                    // User manually turned OFF the hotspot while it was running
                     preferencesRepository.setWasEnabledByAutomation(false)
                     _liveStatus.value = current.copy(
                         isHotspotActive = false,
@@ -411,33 +544,53 @@ class BluetoothMonitorService : LifecycleService() {
         }
     }
 
+    @SuppressLint("MissingPermission")
+    private fun isAddressInBondedDevices(address: String): Boolean {
+        if (!hasBluetoothConnectPermission()) return false
+        return bluetoothAdapter?.bondedDevices?.any {
+            it.address.equals(address, ignoreCase = true)
+        } == true
+    }
+
     /**
-     * Checks if the target MAC address is currently connected at the ACL / Profile level.
-     * Uses `BluetoothDevice#isConnected` reflection (supported across API 29-35) plus GATT/Profile check.
+     * Checks if the target MAC address (or same-named bonded Tesla profile) is currently connected
+     * via `BluetoothDevice#isConnected` reflection, A2DP/HEADSET profile state, or BLE GATT.
      */
     @SuppressLint("MissingPermission")
-    private fun isTargetDeviceCurrentlyConnected(targetMacAddress: String): Boolean {
+    private fun isTargetDeviceCurrentlyConnected(
+        targetMacAddress: String,
+        targetDeviceName: String = ""
+    ): Boolean {
         if (!hasBluetoothConnectPermission()) return false
         val adapter = bluetoothAdapter ?: return false
         if (!adapter.isEnabled) return false
 
-        val bondedDevice = adapter.bondedDevices?.firstOrNull {
-            it.address.equals(targetMacAddress, ignoreCase = true)
-        } ?: return false
-
-        // Method 1: Reflection on BluetoothDevice.isConnected() (reliable for classic A2DP/HFP/ACL)
-        runCatching {
-            val isConnectedMethod = bondedDevice.javaClass.getDeclaredMethod("isConnected")
-            isConnectedMethod.isAccessible = true
-            val connected = isConnectedMethod.invoke(bondedDevice) as? Boolean ?: false
-            if (connected) return true
+        val candidateDevices = adapter.bondedDevices.orEmpty().filter { device ->
+            device.address.equals(targetMacAddress, ignoreCase = true) ||
+                (targetDeviceName.isNotBlank() &&
+                    SecurityValidator.sanitizeDeviceName(device.name)
+                        .equals(targetDeviceName, ignoreCase = true))
         }
 
-        // Method 2: Check GATT / LE connected devices via BluetoothManager
+        if (candidateDevices.isEmpty()) return false
+
+        // Method 1: Reflection on BluetoothDevice.isConnected() across all matching bonded entries
+        for (device in candidateDevices) {
+            val isAclConnected = runCatching {
+                val isConnectedMethod = device.javaClass.getDeclaredMethod("isConnected")
+                isConnectedMethod.isAccessible = true
+                isConnectedMethod.invoke(device) as? Boolean ?: false
+            }.getOrDefault(false)
+            if (isAclConnected) return true
+        }
+
+        // Method 2: Check GATT / LE connected devices via BluetoothManager (Tesla Phone Key BLE)
         runCatching {
             val gattConnected = bluetoothManager
                 ?.getConnectedDevices(BluetoothProfile.GATT)
-                ?.any { it.address.equals(targetMacAddress, ignoreCase = true) } == true
+                ?.any { gattDevice ->
+                    candidateDevices.any { it.address.equals(gattDevice.address, ignoreCase = true) }
+                } == true
             if (gattConnected) return true
         }
 
@@ -455,17 +608,26 @@ class BluetoothMonitorService : LifecycleService() {
         }
     }
 
+    /**
+     * OWASP A01 Hardening: Registers the dynamic receiver with `"android.permission.BLUETOOTH"`
+     * broadcaster permission requirement so unprivileged third-party apps cannot inject fake
+     * ACL/A2DP connection intents.
+     */
     private fun registerBluetoothReceiver() {
         if (isReceiverRegistered) return
         val filter = IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
         }
         ContextCompat.registerReceiver(
             this,
-            bluetoothAclReceiver,
+            bluetoothConnectionReceiver,
             filter,
+            Manifest.permission.BLUETOOTH,
+            null,
             ContextCompat.RECEIVER_EXPORTED
         )
         isReceiverRegistered = true
@@ -473,7 +635,7 @@ class BluetoothMonitorService : LifecycleService() {
 
     private fun unregisterBluetoothReceiver() {
         if (!isReceiverRegistered) return
-        runCatching { unregisterReceiver(bluetoothAclReceiver) }
+        runCatching { unregisterReceiver(bluetoothConnectionReceiver) }
         isReceiverRegistered = false
     }
 
@@ -499,6 +661,7 @@ class BluetoothMonitorService : LifecycleService() {
     private fun buildForegroundNotification(contentText: String): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            setPackage(packageName)
         }
         val pendingIntent = PendingIntent.getActivity(
             this,

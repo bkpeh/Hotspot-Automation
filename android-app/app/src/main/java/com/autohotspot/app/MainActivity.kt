@@ -2,6 +2,7 @@ package com.autohotspot.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -38,7 +39,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bluetooth
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Refresh
@@ -55,13 +55,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -109,7 +109,6 @@ class MainActivity : ComponentActivity() {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val lifecycleOwner = LocalLifecycleOwner.current
 
-                // Re-verify runtime permissions & paired Bluetooth devices whenever returning from System Settings
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
@@ -127,6 +126,8 @@ class MainActivity : ComponentActivity() {
                     onToggleAutomation = viewModel::setAutomationEnabled,
                     onSelectDevice = viewModel::selectTargetDevice,
                     onRefreshDevices = viewModel::refreshPermissionsAndBondedDevices,
+                    onRequestShizuku = viewModel::requestShizukuAuthorization,
+                    onTestHotspotNow = viewModel::testHotspotToggleNow,
                     onDismissBanner = viewModel::dismissSetupBanner
                 )
             }
@@ -159,6 +160,8 @@ fun AutoHotspotScreen(
     onToggleAutomation: (Boolean) -> Unit,
     onSelectDevice: (PairedBluetoothDevice) -> Unit,
     onRefreshDevices: () -> Unit,
+    onRequestShizuku: () -> Unit,
+    onTestHotspotNow: () -> Unit,
     onDismissBanner: () -> Unit
 ) {
     val context = LocalContext.current
@@ -201,7 +204,7 @@ fun AutoHotspotScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // 5. Conditional Setup Banner: Appears ONLY when required runtime permissions are missing
+            // 5. Conditional Setup Banner: Appears ONLY when required runtime permissions or Xiaomi Shizuku are missing
             val showConditionalBanner = uiState.missingRequirements.isNotEmpty() && !uiState.isSetupBannerDismissed
             AnimatedVisibility(
                 visible = showConditionalBanner,
@@ -213,14 +216,21 @@ fun AutoHotspotScreen(
                     ConditionalSetupBanner(
                         missingRequirement = primaryMissing,
                         totalMissingCount = uiState.missingRequirements.size,
+                        isShizukuRunning = uiState.isShizukuRunning,
+                        isXiaomiHyperOs = uiState.isXiaomiHyperOs,
                         onFixRequirement = {
                             handlePermissionFixAction(
                                 context = context,
                                 requirement = primaryMissing,
+                                isShizukuRunning = uiState.isShizukuRunning,
+                                onRequestShizuku = onRequestShizuku,
                                 onRequestRuntimePermissions = { perms ->
                                     runtimePermissionLauncher.launch(perms)
                                 }
                             )
+                        },
+                        onOpenXiaomiAutostart = {
+                            openXiaomiAutostartSettings(context)
                         },
                         onDismiss = onDismissBanner
                     )
@@ -244,19 +254,20 @@ fun AutoHotspotScreen(
                 }
             )
 
-            // 4. Live Status Card: Compact 2-row status readout (Target Bluetooth + Mobile Hotspot)
+            // 4. Live Status Card: Compact 2-row status readout (Target Bluetooth + Mobile Hotspot) + One-Tap Diagnostic Test
             LiveStatusCard(
                 targetDeviceName = uiState.targetDeviceName,
                 isBluetoothConnected = uiState.isTargetBluetoothConnected,
                 isHotspotOn = uiState.isHotspotActive,
                 debounceRemainingSec = uiState.activeDebounceRemainingSec,
                 manualOverrideProtected = uiState.manualOverrideProtected,
-                debounceConfiguredSec = uiState.disconnectDebounceSeconds
+                debounceConfiguredSec = uiState.disconnectDebounceSeconds,
+                lastEventMessage = uiState.lastEventMessage,
+                onTestHotspotNow = onTestHotspotNow
             )
         }
     }
 
-    // Modal Bottom Sheet for selecting paired Bluetooth device
     if (isDeviceSheetOpen) {
         PairedDeviceBottomSheet(
             pairedDevices = uiState.pairedDevices,
@@ -335,8 +346,8 @@ private fun PrimaryControlCard(
                 )
                 Text(
                     text = when {
-                        !hasSelectedDevice -> "Select a paired Bluetooth device below to start"
-                        isEnabled -> "Monitoring Bluetooth ACL connection in background"
+                        !hasSelectedDevice -> "Select your Tesla or vehicle Bluetooth below to start"
+                        isEnabled -> "Monitoring ACL, A2DP & Hands-Free profiles in background"
                         else -> "Service paused — hotspot will not toggle automatically"
                     },
                     style = MaterialTheme.typography.bodyMedium,
@@ -432,7 +443,9 @@ private fun LiveStatusCard(
     isHotspotOn: Boolean,
     debounceRemainingSec: Int?,
     manualOverrideProtected: Boolean,
-    debounceConfiguredSec: Long
+    debounceConfiguredSec: Long,
+    lastEventMessage: String,
+    onTestHotspotNow: () -> Unit
 ) {
     OutlinedCard(
         modifier = Modifier.fillMaxWidth(),
@@ -444,11 +457,27 @@ private fun LiveStatusCard(
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                text = "Live Status",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Live Status",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedButton(
+                    onClick = onTestHotspotNow,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = if (isHotspotOn) "Test Turn OFF" else "Test Hotspot ON",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
 
             // Row 1: Target Bluetooth Device (Connected = Green #16A34A / Disconnected = Red #DC2626)
             Row(
@@ -534,6 +563,15 @@ private fun LiveStatusCard(
                     color = if (isHotspotOn) StatusGreen else StatusRed
                 )
             }
+
+            if (lastEventMessage.isNotBlank()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                Text(
+                    text = lastEventMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -542,19 +580,31 @@ private fun LiveStatusCard(
 private fun ConditionalSetupBanner(
     missingRequirement: MissingRequirement,
     totalMissingCount: Int,
+    isShizukuRunning: Boolean,
+    isXiaomiHyperOs: Boolean,
     onFixRequirement: () -> Unit,
+    onOpenXiaomiAutostart: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val (title, description, buttonLabel) = when (missingRequirement) {
         MissingRequirement.BLUETOOTH_CONNECT -> Triple(
             "Bluetooth Permission Required",
-            "Grant Nearby Devices (BLUETOOTH_CONNECT) permission so AutoHotspot can list paired devices and monitor connections.",
+            "Grant Nearby Devices (BLUETOOTH_CONNECT) permission so AutoHotspot can detect your Tesla or vehicle Bluetooth connection.",
             "Grant Bluetooth Access"
         )
         MissingRequirement.POST_NOTIFICATIONS -> Triple(
             "Notification Permission Required",
             "Android 13+ requires notification permission to display the persistent Foreground Service indicator.",
             "Allow Notifications"
+        )
+        MissingRequirement.SHIZUKU_PRIVILEGE -> Triple(
+            if (isXiaomiHyperOs) "Xiaomi HyperOS: Authorize Shizuku" else "Authorize Shizuku Tethering",
+            if (isShizukuRunning) {
+                "Shizuku is running! Tap below to grant AutoHotspot UID 2000 (TETHER_PRIVILEGED) access so it can toggle the Xiaomi 13 Ultra Mobile Hotspot."
+            } else {
+                "Xiaomi 13 Ultra (HyperOS) requires TETHER_PRIVILEGED to toggle Mobile Hotspot from background. Start the free Shizuku app via Wireless Debugging, then tap below."
+            },
+            if (isShizukuRunning) "Authorize Shizuku Now" else "Open Shizuku / System Settings"
         )
         MissingRequirement.WRITE_SETTINGS -> Triple(
             "Modify System Settings Required",
@@ -563,7 +613,7 @@ private fun ConditionalSetupBanner(
         )
         MissingRequirement.BATTERY_OPTIMIZATION -> Triple(
             "Unrestricted Battery Recommended",
-            "Exempt AutoHotspot from battery optimization so Android does not suspend Bluetooth monitoring while the screen is off.",
+            "Exempt AutoHotspot from battery optimization so Xiaomi HyperOS / Android Doze does not suspend Bluetooth monitoring.",
             "Allow Unrestricted Battery"
         )
     }
@@ -623,21 +673,35 @@ private fun ConditionalSetupBanner(
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
 
-            Button(
-                onClick = onFixRequirement,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError
-                ),
-                shape = RoundedCornerShape(12.dp)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Settings,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(text = buttonLabel)
+                Button(
+                    onClick = onFixRequirement,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(text = buttonLabel)
+                }
+
+                if (isXiaomiHyperOs) {
+                    OutlinedButton(
+                        onClick = onOpenXiaomiAutostart,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(text = "Xiaomi Autostart")
+                    }
+                }
             }
         }
     }
@@ -670,11 +734,18 @@ private fun PairedDeviceBottomSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "Select Paired Bluetooth Device",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Select Paired Bluetooth Device",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "For Tesla: Select your main Tesla vehicle audio/phone entry (not the 'S...C' BLE key)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 IconButton(onClick = onRefresh) {
                     Icon(
                         imageVector = Icons.Outlined.Refresh,
@@ -699,7 +770,7 @@ private fun PairedDeviceBottomSheet(
                         fontWeight = FontWeight.Medium
                     )
                     Text(
-                        text = "Pair your car stereo or head unit in Android Bluetooth Settings first, and ensure Nearby Devices permission is granted.",
+                        text = "Pair your Tesla or car stereo in Android Bluetooth Settings first, and ensure Nearby Devices permission is granted.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -750,14 +821,12 @@ private fun PairedDeviceBottomSheet(
     }
 }
 
-/**
- * Dispatches the exact runtime permission dialog or Android system settings Intent
- * corresponding to the missing requirement.
- */
 @SuppressLint("BatteryLife")
 private fun handlePermissionFixAction(
     context: Context,
     requirement: MissingRequirement,
+    isShizukuRunning: Boolean,
+    onRequestShizuku: () -> Unit,
     onRequestRuntimePermissions: (Array<String>) -> Unit
 ) {
     when (requirement) {
@@ -769,6 +838,26 @@ private fun handlePermissionFixAction(
         MissingRequirement.POST_NOTIFICATIONS -> {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 onRequestRuntimePermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+            }
+        }
+        MissingRequirement.SHIZUKU_PRIVILEGE -> {
+            if (isShizukuRunning) {
+                onRequestShizuku()
+            } else {
+                // Try launching Shizuku manager app if installed, otherwise open Modify System Settings
+                val shizukuLaunch = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                if (shizukuLaunch != null) {
+                    shizukuLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(shizukuLaunch)
+                } else {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                        Uri.parse("package:${context.packageName}")
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                }
             }
         }
         MissingRequirement.WRITE_SETTINGS -> {
@@ -789,5 +878,29 @@ private fun handlePermissionFixAction(
             }
             context.startActivity(intent)
         }
+    }
+}
+
+/**
+ * Opens Xiaomi HyperOS / MIUI Security Center Autostart & App Permissions screen directly.
+ */
+private fun openXiaomiAutostartSettings(context: Context) {
+    runCatching {
+        val intent = Intent().apply {
+            component = ComponentName(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity"
+            )
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }.onFailure {
+        val fallbackIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(fallbackIntent)
     }
 }
