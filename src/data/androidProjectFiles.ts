@@ -7,7 +7,6 @@ import appGradleRaw from '../../android-app/app/build.gradle.kts?raw';
 import proguardRaw from '../../android-app/app/proguard-rules.pro?raw';
 import stringsXmlRaw from '../../android-app/app/src/main/res/values/strings.xml?raw';
 import themesXmlRaw from '../../android-app/app/src/main/res/values/themes.xml?raw';
-import accessibilityConfigXmlRaw from '../../android-app/app/src/main/res/xml/accessibility_service_config.xml?raw';
 import dataExtractionXmlRaw from '../../android-app/app/src/main/res/xml/data_extraction_rules.xml?raw';
 import networkSecurityXmlRaw from '../../android-app/app/src/main/res/xml/network_security_config.xml?raw';
 import icBgRaw from '../../android-app/app/src/main/res/drawable/ic_launcher_background.xml?raw';
@@ -17,7 +16,6 @@ import icLauncherRoundRaw from '../../android-app/app/src/main/res/mipmap-anydpi
 import securityValidatorRaw from '../../android-app/app/src/main/java/com/autohotspot/app/SecurityValidator.kt?raw';
 import prefsRepoRaw from '../../android-app/app/src/main/java/com/autohotspot/app/PreferencesRepository.kt?raw';
 import hotspotControllerRaw from '../../android-app/app/src/main/java/com/autohotspot/app/HotspotController.kt?raw';
-import accessibilityServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/HotspotAccessibilityService.kt?raw';
 import monitorServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BluetoothMonitorService.kt?raw';
 import bootReceiverRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BootCompletedReceiver.kt?raw';
 import mainViewModelRaw from '../../android-app/app/src/main/java/com/autohotspot/app/MainViewModel.kt?raw';
@@ -109,19 +107,9 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     filename: 'HotspotController.kt',
     relativePath: 'app/src/main/java/com/autohotspot/app/HotspotController.kt',
     language: 'kotlin',
-    layer: 'Xiaomi HyperOS 5-Stage Hardware-Verified Engine',
-    summary: '5-stage engine with CountDownLatch callback waiting + hardware AP state verification: (1A) Shizuku ITetheringConnector Binder IPC, (1B) Shizuku IWifiManager, (2) TetheringManager, (3) WifiManager.startTetheredHotspot/startSoftAp, (4) ConnectivityManager, (5) Rootless Xiaomi Accessibility Auto-Toggler.',
+    layer: 'Xiaomi HyperOS Hardware-Verified Engine',
+    summary: 'Play-Protect-clean hardware-verified engine: (1A) Shizuku ITetheringConnector Binder IPC, (1B) Shizuku IWifiManager, (1C) Shizuku SoftApConfiguration cmd wifi, (2) TetheringManager with CountDownLatch, (3) WifiManager.startTetheredHotspot/startSoftAp, (4) ConnectivityManager.',
     content: hotspotControllerRaw,
-    featuredInTabs: true,
-  },
-  {
-    id: 'accessibility-service',
-    filename: 'HotspotAccessibilityService.kt',
-    relativePath: 'app/src/main/java/com/autohotspot/app/HotspotAccessibilityService.kt',
-    language: 'kotlin',
-    layer: 'Stage 5 Rootless Xiaomi HyperOS Auto-Toggler',
-    summary: '100% standalone (zero Shizuku / zero PC) Xiaomi 13 Ultra HyperOS helper that launches TetherSettings, clicks the MIUIX Portable Hotspot switch, verifies hardware state 13, and closes Settings in <400ms.',
-    content: accessibilityServiceRaw,
     featuredInTabs: true,
   },
   {
@@ -150,7 +138,7 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     relativePath: 'app/src/main/java/com/autohotspot/app/MainActivity.kt',
     language: 'kotlin',
     layer: 'UI Layer (Jetpack Compose M3)',
-    summary: 'Single-screen Material 3 UI with one-tap Test Hotspot button, 5-Stage Hardware Verification Trace readout, 1-tap Xiaomi Auto-Toggler & Shizuku setup actions, and Tesla selection guide.',
+    summary: 'Single-screen Material 3 UI with one-tap Test Hotspot button, Hardware Verification Trace readout, Shizuku & Xiaomi Autostart setup actions, and Tesla selection guide.',
     content: mainActivityRaw,
     featuredInTabs: true,
   },
@@ -160,7 +148,7 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     relativePath: 'app/src/main/java/com/autohotspot/app/MainViewModel.kt',
     language: 'kotlin',
     layer: 'Presentation Layer (MVVM)',
-    summary: 'Executes direct background hotspot diagnostic tests, auto-detects newly paired Bluetooth devices, and checks Xiaomi HyperOS Accessibility & Shizuku engines.',
+    summary: 'Executes direct background hotspot diagnostic tests, auto-detects newly paired Bluetooth devices, and checks Xiaomi HyperOS Shizuku readiness.',
     content: mainViewModelRaw,
     featuredInTabs: true,
   },
@@ -179,8 +167,8 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     filename: 'AndroidManifest.xml',
     relativePath: 'app/src/main/AndroidManifest.xml',
     language: 'xml',
-    layer: 'Manifest & OWASP Hardening',
-    summary: 'Declares HotspotAccessibilityService, ShizukuProvider, package visibility <queries>, signature permission INTERNAL_CONTROL, allowBackup=false, and zero INTERNET permission.',
+    layer: 'Manifest & Play Protect Clean Hardening',
+    summary: 'Declares ShizukuProvider, package visibility <queries>, signature permission INTERNAL_CONTROL, allowBackup=false, zero AccessibilityService, and zero INTERNET permission.',
     content: manifestRaw,
     featuredInTabs: true,
   },
@@ -190,7 +178,7 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     relativePath: 'app/build.gradle.kts',
     language: 'kotlin',
     layer: 'App Gradle Configuration',
-    summary: 'Targets SDK 35 (Android 15) v1.3.0 with pinned dependencies: Compose BOM, DataStore, HiddenApiBypass 4.3, and Shizuku API 13.1.5.',
+    summary: 'Targets SDK 35 (Android 15) v1.3.1 with persistent PKCS#12 debug keystore signing and pinned dependencies.',
     content: appGradleRaw,
     featuredInTabs: true,
   },
@@ -200,7 +188,7 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     relativePath: 'SETUP_GUIDE.md',
     language: 'markdown',
     layer: 'Xiaomi 13 Ultra + Tesla & OWASP Guide',
-    summary: 'Step-by-step instructions for Xiaomi 13 Ultra (HyperOS) 1-Tap Auto-Toggler & Shizuku setup, Tesla dual-Bluetooth pairing, and OWASP Top 10 security matrix.',
+    summary: 'Step-by-step instructions for Xiaomi 13 Ultra (HyperOS) Shizuku setup, Tesla dual-Bluetooth pairing, and OWASP Top 10 security matrix.',
     content: setupGuideRaw,
     featuredInTabs: true,
   },
@@ -210,19 +198,9 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     relativePath: '.github/workflows/build-apk.yml',
     language: 'yaml',
     layer: 'Cloud APK Builder (GitHub Actions)',
-    summary: 'Compiles a directly installable AutoHotspot app-debug.apk on GitHub Actions in ~2 minutes with zero local Android Studio setup required.',
+    summary: 'Compiles a directly installable AutoHotspot app-debug.apk on GitHub Actions using Node 24 actions (@v5).',
     content: githubWorkflowRaw,
     featuredInTabs: true,
-  },
-  {
-    id: 'accessibility-config-xml',
-    filename: 'accessibility_service_config.xml',
-    relativePath: 'app/src/main/res/xml/accessibility_service_config.xml',
-    language: 'xml',
-    layer: 'OWASP Scoped Accessibility Config',
-    summary: 'Restricts HotspotAccessibilityService strictly to com.android.settings so no user apps are ever observed.',
-    content: accessibilityConfigXmlRaw,
-    featuredInTabs: false,
   },
   {
     id: 'boot-receiver',
@@ -310,7 +288,7 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     relativePath: 'app/src/main/res/values/strings.xml',
     language: 'xml',
     layer: 'Android Resources',
-    summary: 'Defines the AutoHotspot app name and Xiaomi HyperOS Accessibility service labels.',
+    summary: 'Defines the AutoHotspot app name string resource.',
     content: stringsXmlRaw,
     featuredInTabs: false,
   },
@@ -370,7 +348,7 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     relativePath: 'app/autohotspot-signing.keystore.b64',
     language: 'properties',
     layer: 'Persistent APK Signing Keystore',
-    summary: 'Base64-encoded persistent PKCS#12 keystore decoded automatically by app/build.gradle.kts so every APK build shares the same signature for direct in-place updates.',
+    summary: 'Base64-encoded persistent PKCS#12 keystore (CN=Android Debug, O=Android, C=US) so every APK build shares the same signature for direct in-place updates.',
     content: signingKeystoreB64Raw,
     featuredInTabs: false,
   },

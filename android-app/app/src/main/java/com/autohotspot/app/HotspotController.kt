@@ -1,6 +1,8 @@
 package com.autohotspot.app
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.wifi.WifiConfiguration
@@ -27,23 +29,19 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 5-Stage Hardware-Verified Android Wi-Fi Hotspot (Tethering) Controller engineered for:
+ * Hardware-Verified Android Wi-Fi Hotspot (Tethering) Controller engineered for:
  *  - **Xiaomi 13 Ultra** (Xiaomi HyperOS 1.0 & 2.0 / MIUI 14, Android 14–15)
  *  - Samsung One UI 6/7, Google Pixel AOSP, and OnePlus OxygenOS (API 29–35)
  *
- * Why previous implementations failed on Xiaomi 13 Ultra (HyperOS):
- *  1. `TetheringManager.startTethering` is an asynchronous oneway Binder call. Returning `Success`
- *     immediately after `.invoke()` (before the async `onTetheringFailed(14)` callback arrives)
- *     caused false-positive `Success` results while the Xiaomi hotspot remained OFF.
- *     -> Fixed: Every stage now awaits the async callback via [CountDownLatch] AND verifies physical
- *        Wi-Fi AP state (`WIFI_AP_STATE_ENABLED = 13`) via [waitForHotspotState] before reporting success!
- *  2. `cmd connectivity start-tethering` does not exist in Android 14/15 `ConnectivityShellCommand`.
- *     -> Fixed: Stage 1A & 1B use **Shizuku Binder IPC ([ShizukuBinderWrapper])** directly on
- *        `ITetheringConnector` (`"tethering"` service) and `IWifiManager` (`"wifi"` service) with
- *        `callerPkg = "com.android.shell"` (UID 2000), which holds `TETHER_PRIVILEGED` on HyperOS!
- *  3. For Xiaomi 13 Ultra users running **without Shizuku or a PC**, Stage 5 uses the built-in
- *     [HotspotAccessibilityService] to automatically toggle Xiaomi's `"Portable hotspot"` switch
- *     in `TetherSettings` and close the window in <400ms.
+ * Play Protect Clean Architecture:
+ *  - Uses zero `BIND_ACCESSIBILITY_SERVICE` permissions so Google Play Protect does not flag
+ *    sideloaded APK builds as Accessibility overlay/clicker risks.
+ *  - Stage 1A: Shizuku `ITetheringConnector` Binder IPC (`callerPkg = "com.android.shell"`, UID 2000)
+ *  - Stage 1B: Shizuku `IWifiManager.startTetheredHotspot` / `startSoftAp` Binder IPC
+ *  - Stage 1C: Shizuku `cmd wifi start-softap` reading the user's saved `SoftApConfiguration` SSID & passphrase
+ *  - Stage 2: `TetheringManager.startTethering` reflection (awaiting callback latch + hardware check)
+ *  - Stage 3: `WifiManager.startTetheredHotspot(null)` & `startSoftAp(null)` reflection
+ *  - Stage 4: `ConnectivityManager.startTethering` with non-null callback + hardware verification
  */
 class HotspotController(private val context: Context) {
 
@@ -55,6 +53,27 @@ class HotspotController(private val context: Context) {
         const val WIFI_AP_STATE_ENABLING = 12
         const val WIFI_AP_STATE_ENABLED = 13
         const val SHIZUKU_PERMISSION_REQUEST_CODE = 2001
+
+        fun launchTetherSettingsScreen(context: Context): Boolean {
+            val candidateIntents = listOf(
+                Intent(Intent.ACTION_MAIN).apply {
+                    component = ComponentName("com.android.settings", "com.android.settings.TetherSettings")
+                },
+                Intent("android.settings.TETHER_SETTINGS"),
+                Intent("android.settings.WIFI_AP_SETTINGS"),
+                Intent(Settings.ACTION_WIRELESS_SETTINGS)
+            )
+
+            for (candidate in candidateIntents) {
+                candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                val success = runCatching {
+                    context.startActivity(candidate)
+                    true
+                }.getOrDefault(false)
+                if (success) return true
+            }
+            return false
+        }
     }
 
     sealed class HotspotResult {
@@ -75,7 +94,6 @@ class HotspotController(private val context: Context) {
             val reason: String,
             val isXiaomiHyperOs: Boolean,
             val shizukuAvailable: Boolean,
-            val accessibilityAvailable: Boolean,
             val stageTrace: List<String>,
             val adbFallbackCommand: String
         ) : HotspotResult()
@@ -102,9 +120,6 @@ class HotspotController(private val context: Context) {
         }
     }
 
-    /**
-     * Returns the raw Wi-Fi AP state integer (`10=DISABLING`, `11=DISABLED`, `12=ENABLING`, `13=ENABLED`).
-     */
     fun getWifiApStateCode(): Int {
         return runCatching {
             val method = HiddenApiBypass.getDeclaredMethod(WifiManager::class.java, "getWifiApState")
@@ -114,9 +129,6 @@ class HotspotController(private val context: Context) {
         }.getOrDefault(-1)
     }
 
-    /**
-     * Checks whether the device's Mobile Hotspot (Wi-Fi AP) is currently active in hardware.
-     */
     fun isHotspotEnabled(): Boolean {
         val stateCode = getWifiApStateCode()
         if (stateCode == WIFI_AP_STATE_ENABLED) return true
@@ -132,10 +144,6 @@ class HotspotController(private val context: Context) {
         }.getOrDefault(false)
     }
 
-    /**
-     * Polls physical Wi-Fi AP hardware state until it reaches [targetEnabled] or [timeoutMs] expires.
-     * Prevents false-positive Success reports when asynchronous tethering calls are rejected by OEMs.
-     */
     fun waitForHotspotState(targetEnabled: Boolean, timeoutMs: Long = 2_400L): Boolean {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (SystemClock.elapsedRealtime() < deadline) {
@@ -143,7 +151,6 @@ class HotspotController(private val context: Context) {
             val currentEnabled = isHotspotEnabled()
             if (targetEnabled) {
                 if (currentEnabled || stateCode == WIFI_AP_STATE_ENABLED) return true
-                // If AP is actively transitioning (WIFI_AP_STATE_ENABLING = 12), give it slightly longer
                 if (stateCode == WIFI_AP_STATE_ENABLING) {
                     Thread.sleep(200L)
                     if (isHotspotEnabled() || getWifiApStateCode() == WIFI_AP_STATE_ENABLED) return true
@@ -157,9 +164,6 @@ class HotspotController(private val context: Context) {
     }
 
     fun hasWriteSettingsPermission(): Boolean = Settings.System.canWrite(context)
-
-    fun isAccessibilityHelperEnabled(): Boolean =
-        HotspotAccessibilityService.isServiceEnabled(context)
 
     fun isShizukuRunning(): Boolean {
         return runCatching { Shizuku.pingBinder() }.getOrDefault(false)
@@ -185,15 +189,6 @@ class HotspotController(private val context: Context) {
         }
     }
 
-    /**
-     * Enables the Mobile Hotspot using the 5-stage hardware-verified engine:
-     *  - Stage 1A: Shizuku `ITetheringConnector` Binder IPC (`callerPkg="com.android.shell"`, UID 2000)
-     *  - Stage 1B: Shizuku `IWifiManager.startTetheredHotspot(null)` / `startSoftAp(null)` Binder IPC
-     *  - Stage 2: `TetheringManager.startTethering` reflection (awaiting callback latch + hardware check)
-     *  - Stage 3: `WifiManager.startTetheredHotspot(null)` & `startSoftAp(null)` reflection
-     *  - Stage 4: `ConnectivityManager.startTethering` with `Unsafe`-allocated callback
-     *  - Stage 5: Rootless Xiaomi HyperOS [HotspotAccessibilityService] automatic switch toggler
-     */
     fun enableHotspot(forceUserTest: Boolean = false): HotspotResult {
         val trace = mutableListOf<String>()
 
@@ -207,27 +202,24 @@ class HotspotController(private val context: Context) {
             )
         }
 
-        // OWASP A04: Rate-limit automated Bluetooth flap loops (bypassed when user taps 'Test Hotspot ON')
         if (!forceUserTest && !SecurityValidator.isCooldownElapsed(lastToggleElapsedRealtimeMs)) {
             trace.add("CooldownGuard: 2.5s rate-limit active")
             return HotspotResult.RestrictedError(
                 reason = "Toggle cooldown active (2.5s anti-flap guard).",
                 isXiaomiHyperOs = SecurityValidator.isXiaomiHyperOsDevice(),
                 shizukuAvailable = isShizukuRunning(),
-                accessibilityAvailable = isAccessibilityHelperEnabled(),
                 stageTrace = trace,
                 adbFallbackCommand = ""
             )
         }
 
-        // If Shizuku is running on the phone but not yet authorized, prompt immediately
         if (isShizukuRunning() && !hasShizukuPermission()) {
             requestShizukuPermission()
             trace.add("Stage 1 (Shizuku): Service running, requested user authorization dialog")
         }
 
         // =========================================================================================
-        // STAGE 1A & 1B: Shizuku Privileged Binder IPC (UID 2000 TETHER_PRIVILEGED)
+        // STAGE 1A, 1B, 1C: Shizuku Privileged Binder IPC & SoftAP (UID 2000 TETHER_PRIVILEGED)
         // =========================================================================================
         if (hasShizukuPermission()) {
             if (!hasWriteSettingsPermission()) {
@@ -248,16 +240,16 @@ class HotspotController(private val context: Context) {
                 return stage1B
             }
 
-            // Stage 1C: Auto-enable Accessibility helper via Shizuku WRITE_SECURE_SETTINGS
-            if (!isAccessibilityHelperEnabled()) {
-                executeShizukuCommand(SecurityValidator.PrivilegedTetherCommand.ENABLE_ACCESSIBILITY_SERVICE)
-                executeShizukuCommand(SecurityValidator.PrivilegedTetherCommand.SET_ACCESSIBILITY_ENABLED)
-                trace.add("Stage 1C (Shizuku): Auto-enabled HotspotAccessibilityService via Secure Settings")
+            // Stage 1C: Shizuku cmd wifi start-softap using user's saved SoftApConfiguration
+            val stage1C = invokeShizukuCmdWifiSoftAp(trace = trace)
+            if (stage1C != null) {
+                lastToggleElapsedRealtimeMs = SystemClock.elapsedRealtime()
+                return stage1C
             }
         } else {
             trace.add(
-                if (isShizukuRunning()) "Stage 1 (Shizuku): Waiting for user authorization"
-                else "Stage 1 (Shizuku): Not running (skipping to direct & rootless stages)"
+                if (isShizukuRunning()) "Stage 1 (Shizuku): Waiting for user authorization prompt"
+                else "Stage 1 (Shizuku): Shizuku service not active (falling back to direct APIs)"
             )
         }
 
@@ -288,33 +280,10 @@ class HotspotController(private val context: Context) {
             trace.add("Stages 2–4 (Direct API): Skipped because WRITE_SETTINGS is not granted")
         }
 
-        // =========================================================================================
-        // STAGE 5: Built-in Xiaomi HyperOS Rootless Auto-Toggler (HotspotAccessibilityService)
-        // =========================================================================================
-        if (isAccessibilityHelperEnabled()) {
-            trace.add("Stage 5 (Xiaomi A11y Auto-Toggler): Launching TetherSettings & clicking Portable Hotspot switch...")
-            val triggered = HotspotAccessibilityService.requestToggleHotspot(context, targetEnabled = true)
-            if (triggered && waitForHotspotState(targetEnabled = true, timeoutMs = 4_800L)) {
-                lastToggleElapsedRealtimeMs = SystemClock.elapsedRealtime()
-                trace.add("Stage 5 (Xiaomi A11y Auto-Toggler): Hardware confirmed WIFI_AP_STATE_ENABLED (13)!")
-                return HotspotResult.Success(
-                    enabled = true,
-                    engineUsed = "Xiaomi HyperOS Auto-Toggler (Stage 5)",
-                    message = "Mobile Hotspot turned ON via Xiaomi HyperOS Auto-Toggler.",
-                    stageTrace = trace
-                )
-            } else {
-                trace.add("Stage 5 (Xiaomi A11y Auto-Toggler): Triggered=$triggered, hardware state=${getWifiApStateCode()}")
-            }
-        } else {
-            trace.add("Stage 5 (Xiaomi A11y Auto-Toggler): Not enabled in Accessibility Settings")
-        }
-
-        // If neither WRITE_SETTINGS, Shizuku, nor Accessibility Helper is enabled, return clear guidance
-        if (!hasWriteSettingsPermission() && !hasShizukuPermission() && !isAccessibilityHelperEnabled()) {
+        if (!hasWriteSettingsPermission() && !hasShizukuPermission()) {
             return HotspotResult.PermissionRequired(
-                missingPermission = "Xiaomi HyperOS Hotspot Engine",
-                instructions = "On Xiaomi 13 Ultra, tap 'Enable Xiaomi Auto-Toggler' (no PC/Shizuku needed) or 'Authorize Shizuku' in the yellow setup banner above.",
+                missingPermission = "Shizuku or WRITE_SETTINGS",
+                instructions = "On Xiaomi 13 Ultra (HyperOS), start the free Shizuku app (Wireless Debugging mode) and tap 'Authorize Shizuku' in the top banner.",
                 stageTrace = trace
             )
         }
@@ -325,9 +294,6 @@ class HotspotController(private val context: Context) {
         )
     }
 
-    /**
-     * Disables the Mobile Hotspot using the 5-stage hardware-verified engine.
-     */
     fun disableHotspot(forceUserTest: Boolean = false): HotspotResult {
         val trace = mutableListOf<String>()
 
@@ -341,7 +307,6 @@ class HotspotController(private val context: Context) {
             )
         }
 
-        // Stage 1A & 1B: Shizuku Privileged Binder IPC
         if (hasShizukuPermission()) {
             val stage1A = invokeShizukuTetheringConnector(enable = false, trace = trace)
             if (stage1A != null) {
@@ -369,7 +334,6 @@ class HotspotController(private val context: Context) {
         }
 
         if (hasWriteSettingsPermission()) {
-            // Stage 2: TetheringManager.stopTethering(TETHERING_WIFI)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 runCatching {
                     val tetheringService = context.getSystemService("tethering")
@@ -400,14 +364,12 @@ class HotspotController(private val context: Context) {
                 }
             }
 
-            // Stage 3: Xiaomi WifiManager.stopSoftAp()
             val stage3 = invokeXiaomiWifiManagerSoftAp(enable = false, trace = trace)
             if (stage3 != null) {
                 lastToggleElapsedRealtimeMs = SystemClock.elapsedRealtime()
                 return stage3
             }
 
-            // Stage 4: ConnectivityManager.stopTethering(TETHERING_WIFI)
             runCatching {
                 val stopTetheringMethod = HiddenApiBypass.getDeclaredMethod(
                     ConnectivityManager::class.java,
@@ -433,22 +395,6 @@ class HotspotController(private val context: Context) {
             }
         }
 
-        // Stage 5: Rootless Xiaomi HyperOS Auto-Toggler (HotspotAccessibilityService)
-        if (isAccessibilityHelperEnabled()) {
-            trace.add("Stage 5 (Xiaomi A11y Auto-Toggler): Launching TetherSettings to turn OFF Portable Hotspot...")
-            val triggered = HotspotAccessibilityService.requestToggleHotspot(context, targetEnabled = false)
-            if (triggered && waitForHotspotState(targetEnabled = false, timeoutMs = 4_800L)) {
-                lastToggleElapsedRealtimeMs = SystemClock.elapsedRealtime()
-                trace.add("Stage 5 (Xiaomi A11y Auto-Toggler): Hardware confirmed WIFI_AP_STATE_DISABLED (11)!")
-                return HotspotResult.Success(
-                    enabled = false,
-                    engineUsed = "Xiaomi HyperOS Auto-Toggler (Stage 5)",
-                    message = "Mobile Hotspot turned OFF via Xiaomi HyperOS Auto-Toggler.",
-                    stageTrace = trace
-                )
-            }
-        }
-
         return buildRestrictedError(
             throwable = SecurityException("TETHER_ERROR_NO_CHANGE_TETHERING_PERMISSION (14)"),
             trace = trace
@@ -458,9 +404,6 @@ class HotspotController(private val context: Context) {
     /**
      * Stage 1A: Invokes `android.net.ITetheringConnector` directly over [ShizukuBinderWrapper]
      * using `callerPkg = "com.android.shell"` (UID 2000) or `"android"` (UID 0).
-     *
-     * Because UID 2000 (`com.android.shell`) holds `android.permission.TETHER_PRIVILEGED` in AOSP
-     * and Xiaomi HyperOS, this bypasses the third-party app `TETHER_PRIVILEGED` block completely.
      */
     private fun invokeShizukuTetheringConnector(
         enable: Boolean,
@@ -488,7 +431,6 @@ class HotspotController(private val context: Context) {
             )
             val connector = asInterfaceMethod.invoke(null, wrappedBinder)
 
-            // Build real Binder-backed IIntResultListener to receive the async result code
             val latch = CountDownLatch(1)
             val resultCode = AtomicInteger(-1)
             val listenerInterface = Class.forName("android.net.IIntResultListener")
@@ -526,7 +468,6 @@ class HotspotController(private val context: Context) {
                 .filterIsInstance<Method>()
 
             if (enable) {
-                // Construct TetheringRequest and extract its internal TetheringRequestParcel
                 val requestBuilderClass = Class.forName("android.net.TetheringManager\$TetheringRequest\$Builder")
                 val builderCtor = HiddenApiBypass.getDeclaredConstructor(
                     requestBuilderClass,
@@ -642,8 +583,8 @@ class HotspotController(private val context: Context) {
         for (i in paramTypes.indices) {
             val p = paramTypes[i]
             args[i] = when {
-                p.name.contains("TetheringRequestParcel") -> requestParcel
-                p.name.contains("TetheringRequest") -> tetheringRequest
+                p.isInstance(requestParcel) -> requestParcel
+                p.isInstance(tetheringRequest) -> tetheringRequest
                 p == String::class.java -> {
                     stringCount++
                     if (stringCount == 1) callerPkg else null
@@ -705,7 +646,6 @@ class HotspotController(private val context: Context) {
                 .filterIsInstance<Method>()
 
             if (enable) {
-                // Try startTetheredHotspot(SoftApConfiguration, String) or (SoftApConfiguration)
                 val startMethods = methods.filter {
                     it.name == "startTetheredHotspot" || it.name == "startSoftAp"
                 }.sortedByDescending { it.name == "startTetheredHotspot" }
@@ -762,9 +702,82 @@ class HotspotController(private val context: Context) {
     }
 
     /**
-     * Executes an allowlisted [SecurityValidator.PrivilegedTetherCommand] via Shizuku's
-     * privileged binder (`Shizuku.newProcess`).
+     * Stage 1C: Reads the user's saved `SoftApConfiguration` (SSID & passphrase) from `IWifiManager`
+     * over [ShizukuBinderWrapper] and runs `cmd wifi start-softap <ssid> wpa2 <passphrase>`.
      */
+    private fun invokeShizukuCmdWifiSoftAp(
+        trace: MutableList<String>
+    ): HotspotResult.Success? {
+        return try {
+            val shizukuUid = Shizuku.getUid()
+            check(SecurityValidator.isTrustedShizukuUid(shizukuUid))
+
+            val rawWifiBinder = SystemServiceHelper.getSystemService("wifi") ?: return null
+            val wrappedWifiBinder = ShizukuBinderWrapper(rawWifiBinder)
+            val stubClass = Class.forName("android.net.wifi.IWifiManager\$Stub")
+            val asInterface = HiddenApiBypass.getDeclaredMethod(
+                stubClass,
+                "asInterface",
+                IBinder::class.java
+            )
+            val iWifiManager = asInterface.invoke(null, wrappedWifiBinder)
+            val methods: List<Method> = HiddenApiBypass.getDeclaredMethods(iWifiManager.javaClass)
+                .filterIsInstance<Method>()
+
+            val getConfigMethod = methods.firstOrNull {
+                it.name == "getSoftApConfiguration" && it.parameterTypes.isEmpty()
+            }
+            val softApConfig = getConfigMethod?.invoke(iWifiManager)
+            if (softApConfig == null) {
+                trace.add("Stage 1C (Shizuku cmd wifi): SoftApConfiguration unavailable")
+                return null
+            }
+
+            val configMethods: List<Method> = HiddenApiBypass.getDeclaredMethods(softApConfig.javaClass)
+                .filterIsInstance<Method>()
+            val rawSsid = configMethods.firstOrNull { it.name == "getSsid" }
+                ?.invoke(softApConfig)?.toString()
+            val rawPass = configMethods.firstOrNull { it.name == "getPassphrase" }
+                ?.invoke(softApConfig)?.toString()
+
+            val ssid = SecurityValidator.sanitizeDeviceName(rawSsid).ifBlank { "Xiaomi_13_Ultra" }
+            val passphrase = rawPass?.trim().orEmpty()
+
+            val argv = if (passphrase.length >= 8) {
+                arrayOf("cmd", "wifi", "start-softap", ssid, "wpa2", passphrase)
+            } else {
+                arrayOf("cmd", "wifi", "start-softap", ssid, "open")
+            }
+
+            val newProcessMethod = Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java
+            )
+            newProcessMethod.isAccessible = true
+            val process = newProcessMethod.invoke(null, argv, null, null) as Process
+            process.waitFor(3, TimeUnit.SECONDS)
+
+            if (waitForHotspotState(targetEnabled = true, timeoutMs = 2_400L)) {
+                trace.add("Stage 1C (Shizuku cmd wifi start-softap): Confirmed ON")
+                HotspotResult.Success(
+                    enabled = true,
+                    engineUsed = "Shizuku cmd wifi start-softap",
+                    message = "Mobile Hotspot turned ON via Shizuku SoftAP.",
+                    stageTrace = trace
+                )
+            } else {
+                trace.add("Stage 1C (Shizuku cmd wifi start-softap): AP state=${getWifiApStateCode()}")
+                null
+            }
+        } catch (e: Throwable) {
+            val root = e.cause ?: e
+            trace.add("Stage 1C (Shizuku cmd wifi): ${root.javaClass.simpleName}")
+            null
+        }
+    }
+
     private fun executeShizukuCommand(
         command: SecurityValidator.PrivilegedTetherCommand
     ): Result<Int> {
@@ -793,7 +806,7 @@ class HotspotController(private val context: Context) {
     /**
      * Stage 2: Android 11–15 `TetheringManager.startTethering` reflection.
      * Awaits the asynchronous `StartTetheringCallback` via [CountDownLatch] AND verifies
-     * physical Wi-Fi AP state via [waitForHotspotState] so false-positive Success is impossible.
+     * physical Wi-Fi AP state via [waitForHotspotState].
      */
     private fun invokeTetheringManagerStartTethering(
         trace: MutableList<String>
@@ -882,7 +895,6 @@ class HotspotController(private val context: Context) {
             }
 
             if (invoked) {
-                // Wait up to 900ms for the asynchronous Binder callback from Tethering service
                 callbackLatch.await(900L, TimeUnit.MILLISECONDS)
                 val failCode = failureCodeRef.get()
                 if (failCode != 0) {
@@ -919,7 +931,6 @@ class HotspotController(private val context: Context) {
         trace: MutableList<String>
     ): HotspotResult.Success? {
         if (enable) {
-            // 3A: Android 11–15 WifiManager.startTetheredHotspot(SoftApConfiguration = null)
             runCatching {
                 val softApConfigClass = Class.forName("android.net.wifi.SoftApConfiguration")
                 val startTetheredMethod = HiddenApiBypass.getDeclaredMethod(
@@ -942,7 +953,6 @@ class HotspotController(private val context: Context) {
                 trace.add("Stage 3A (startTetheredHotspot): ${(e.cause ?: e).javaClass.simpleName}")
             }
 
-            // 3B: Legacy / MIUI WifiManager.startSoftAp(WifiConfiguration = null)
             runCatching {
                 val startSoftApMethod = HiddenApiBypass.getDeclaredMethod(
                     WifiManager::class.java,
@@ -1047,28 +1057,24 @@ class HotspotController(private val context: Context) {
     ): HotspotResult.RestrictedError {
         val isXiaomi = SecurityValidator.isXiaomiHyperOsDevice()
         val shizukuRunning = isShizukuRunning()
-        val a11yEnabled = isAccessibilityHelperEnabled()
 
         val reason = when {
-            !a11yEnabled && !hasShizukuPermission() ->
-                "Xiaomi 13 Ultra (HyperOS) blocked unprivileged tethering (Error 14: TETHER_PRIVILEGED). " +
-                    "To fix in 1 tap without a PC: tap 'Enable Xiaomi Auto-Toggler (Accessibility)' in the banner above (or authorize Shizuku)."
             shizukuRunning && !hasShizukuPermission() ->
                 "Shizuku is running on your Xiaomi 13 Ultra! Tap 'Authorize Shizuku' in the banner above and accept the prompt."
+            !shizukuRunning ->
+                "Xiaomi 13 Ultra (HyperOS) blocked unprivileged tethering (Error 14: TETHER_PRIVILEGED). " +
+                    "Start the free Shizuku app (Wireless Debugging mode) and tap 'Authorize Shizuku' above."
             else ->
                 "Hotspot toggle blocked (${throwable.message ?: throwable.javaClass.simpleName}). " +
-                    "Enable 'AutoHotspot Xiaomi HyperOS Helper' in Accessibility Settings or authorize Shizuku."
+                    "Verify Shizuku is running in Wireless Debugging mode."
         }
 
         return HotspotResult.RestrictedError(
             reason = reason,
             isXiaomiHyperOs = isXiaomi,
             shizukuAvailable = shizukuRunning,
-            accessibilityAvailable = a11yEnabled,
             stageTrace = trace,
-            adbFallbackCommand = "adb shell settings put secure enabled_accessibility_services " +
-                "com.autohotspot.app/com.autohotspot.app.HotspotAccessibilityService && " +
-                "adb shell settings put secure accessibility_enabled 1"
+            adbFallbackCommand = "adb shell appops set com.autohotspot.app WRITE_SETTINGS allow"
         )
     }
 }

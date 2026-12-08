@@ -11,8 +11,7 @@ import android.os.SystemClock
  * OWASP Top 10 & Mobile Security Posture Validator for AutoHotspot.
  *
  * Enforces:
- * - A01 (Broken Access Control): Strict broadcast action allowlist, scoped AccessibilityService,
- *   and Shizuku UID verification.
+ * - A01 (Broken Access Control): Strict broadcast action allowlist & Shizuku UID verification.
  * - A02 & A09 (Cryptographic & Logging Failures): EUI-48 MAC address redaction so vehicle identifiers
  *   are never leaked in plaintext to Android system logcat.
  * - A03 (Injection): Strict IEEE 802.3 MAC regex validation, control-character stripping on Bluetooth
@@ -35,16 +34,6 @@ object SecurityValidator {
      */
     enum class PrivilegedTetherCommand(val argv: Array<String>) {
         ALLOW_WRITE_SETTINGS(arrayOf("appops", "set", "com.autohotspot.app", "WRITE_SETTINGS", "allow")),
-        ENABLE_ACCESSIBILITY_SERVICE(
-            arrayOf(
-                "settings",
-                "put",
-                "secure",
-                "enabled_accessibility_services",
-                "com.autohotspot.app/com.autohotspot.app.HotspotAccessibilityService"
-            )
-        ),
-        SET_ACCESSIBILITY_ENABLED(arrayOf("settings", "put", "secure", "accessibility_enabled", "1")),
         STOP_WIFI_SOFTAP(arrayOf("cmd", "wifi", "stop-softap"))
     }
 
@@ -57,27 +46,15 @@ object SecurityValidator {
         BluetoothAdapter.ACTION_STATE_CHANGED
     )
 
-    /**
-     * Validates that a received Intent action is strictly one of Android's system Bluetooth actions
-     * (OWASP A01 Broadcast Spoofing defense).
-     */
     fun isTrustedBluetoothSystemAction(action: String?): Boolean {
         return action != null && TRUSTED_BLUETOOTH_ACTIONS.contains(action)
     }
 
-    /**
-     * Validates that a string is a strictly formatted 48-bit IEEE 802.3 MAC address
-     * (`XX:XX:XX:XX:XX:XX`) before persisting to DataStore or querying BluetoothAdapter (OWASP A03).
-     */
     fun isValidMacAddress(address: String?): Boolean {
         if (address.isNullOrBlank()) return false
         return MAC_ADDRESS_REGEX.matches(address.trim())
     }
 
-    /**
-     * Sanitizes an untrusted Bluetooth device name broadcast over the air by stripping all
-     * ASCII/Unicode control characters and truncating to [MAX_DEVICE_NAME_LENGTH] (OWASP A03).
-     */
     fun sanitizeDeviceName(rawName: String?): String {
         if (rawName.isNullOrBlank()) return "Unknown Bluetooth Device"
         val cleaned = CONTROL_CHARS_REGEX.replace(rawName, "").trim()
@@ -85,46 +62,26 @@ object SecurityValidator {
         return cleaned.take(MAX_DEVICE_NAME_LENGTH)
     }
 
-    /**
-     * Redacts the first 4 octets of a Bluetooth MAC address (`XX:XX:XX:XX:22:10`) so sensitive
-     * vehicle hardware identifiers are never written in cleartext to shared Android logcat (OWASP A09).
-     */
     fun redactMacAddress(address: String?): String {
         if (!isValidMacAddress(address)) return "INVALID-MAC"
         val clean = address!!.trim().uppercase()
         return "XX:XX:XX:XX:${clean.takeLast(5)}"
     }
 
-    /**
-     * Verifies that the remote Shizuku service UID is strictly ADB shell (2000) or root (0)
-     * before dispatching any privileged tethering binder transaction (OWASP A07).
-     */
     fun isTrustedShizukuUid(uid: Int): Boolean {
         return uid == 0 || uid == 2000
     }
 
-    /**
-     * Returns the matching privileged package name for `AppOpsManager.checkPackage(uid, callerPkg)`
-     * when invoking Binder IPC via Shizuku (`"com.android.shell"` for UID 2000, `"android"` for UID 0).
-     */
     fun getPrivilegedCallerPackage(shizukuUid: Int): String {
         return if (shizukuUid == 0) "android" else "com.android.shell"
     }
 
-    /**
-     * Enforces a monotonic 2.5-second cooldown between automated hotspot state transitions to protect
-     * against rapid Bluetooth ACL flapping or spoofed broadcast floods (OWASP A04).
-     */
     fun isCooldownElapsed(lastToggleElapsedRealtimeMs: Long): Boolean {
         if (lastToggleElapsedRealtimeMs <= 0L) return true
         val now = SystemClock.elapsedRealtime()
         return (now - lastToggleElapsedRealtimeMs) >= MIN_TOGGLE_COOLDOWN_MS
     }
 
-    /**
-     * Detects Xiaomi / Redmi / POCO devices running MIUI or Xiaomi HyperOS where background
-     * Autostart & TETHER_PRIVILEGED restrictions apply.
-     */
     fun isXiaomiHyperOsDevice(): Boolean {
         val manufacturer = Build.MANUFACTURER.orEmpty()
         val brand = Build.BRAND.orEmpty()
