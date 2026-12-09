@@ -26,10 +26,10 @@ android {
 
     defaultConfig {
         applicationId = "com.autohotspot.app"
-        minSdk = 29 // Android 10
+        minSdk = 26 // Android 8.0 Oreo through Android 15 (API 26–35)
         targetSdk = 35 // Android 15
-        versionCode = 6
-        versionName = "2.0.0"
+        versionCode = 7
+        versionName = "3.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -110,17 +110,13 @@ dependencies {
     // Kotlin Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Hidden API Bypass (allows reflection on ITetheringConnector, TetheringManager & WifiManager on API 29-35)
+    // Hidden API Bypass (allows reflection on ITetheringConnector, TetheringManager & WifiManager on API 28-35)
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")
 
-    // Built-In Wireless Debugging (ADB-over-TLS + SPAKE2+ Pairing) Engine — Primary for Xiaomi 13 Ultra HyperOS
+    // Built-In Self-Contained Wireless Debugging Engine (Zero external apps required)
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
     implementation("org.conscrypt:conscrypt-android:2.5.3")
     implementation("org.bouncycastle:bcprov-jdk15to18:1.81")
-
-    // Optional External Shizuku API Fallback (Stage 2)
-    implementation("dev.rikka.shizuku:api:13.1.5")
-    implementation("dev.rikka.shizuku:provider:13.1.5")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

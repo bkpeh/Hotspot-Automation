@@ -2,7 +2,6 @@ package com.autohotspot.app
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,92 +15,99 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bluetooth
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-val StatusGreen = Color(0xFF16A34A)
-val StatusGreenContainer = Color(0xFFDCFCE7)
-val StatusRed = Color(0xFFDC2626)
-val StatusRedContainer = Color(0xFFFEE2E2)
-val StatusAmber = Color(0xFFB45309)
-val StatusAmberContainer = Color(0xFFFEF3C7)
+// Ocean Blue Gradient Theme Palette (matched to theme.jpg)
+private val OceanTopBlue = Color(0xFF026AA7)
+private val OceanMidBlue = Color(0xFF014F86)
+private val OceanDeepBlue = Color(0xFF002952)
+private val OceanBottomNavy = Color(0xFF001730)
+
+private val CyanHighlightLight = Color(0xFF7DD3FC)
+private val CyanHighlightMid = Color(0xFF38BDF8)
+private val CyanHighlightDeep = Color(0xFF0096C7)
+
+private val GlassCardBg = Color(0xFF023E73).copy(alpha = 0.52f)
+private val GlassCardBorder = Color(0xFF38BDF8).copy(alpha = 0.55f)
+private val TextPrimaryWhite = Color(0xFFF8FAFC)
+private val TextSecondaryCyan = Color(0xFFBAE6FD)
+private val TextMutedBlue = Color(0xFF7DD3FC).copy(alpha = 0.78f)
+private val DeepNavyInk = Color(0xFF001D3D)
+private val CoralErrorLight = Color(0xFFFCA5A5)
+
+enum class AppPage(val title: String, val icon: ImageVector) {
+    SETUP("Setup", Icons.Outlined.Tune),
+    BLUETOOTH("Bluetooth", Icons.Outlined.Bluetooth),
+    STATUS("Status & Logs", Icons.Outlined.History)
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -112,7 +118,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            AutoHotspotMaterial3Theme {
+            OceanBlueTheme {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -128,17 +134,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                AutoHotspotScreen(
+                AutoHotspotOceanApp(
                     uiState = uiState,
                     onToggleAutomation = viewModel::setAutomationEnabled,
                     onSelectDevice = viewModel::selectTargetDevice,
-                    onRefreshDevices = viewModel::refreshPermissionsAndBondedDevices,
+                    onRefresh = viewModel::refreshPermissionsAndBondedDevices,
                     onStartWirelessPairing = viewModel::startWirelessPairing,
                     onReconnectBuiltInEngine = viewModel::reconnectBuiltInEngine,
                     onCancelWirelessPairing = viewModel::cancelWirelessPairing,
-                    onRequestShizuku = viewModel::requestShizukuAuthorization,
-                    onTestHotspotNow = viewModel::testHotspotToggleNow,
-                    onDismissBanner = viewModel::dismissSetupBanner
+                    onToggleHotspotNow = viewModel::toggleHotspotNow,
+                    onClearLogs = viewModel::clearLogs
                 )
             }
         }
@@ -146,60 +151,75 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun AutoHotspotMaterial3Theme(
-    darkTheme: Boolean = androidx.compose.foundation.isSystemInDarkTheme(),
-    content: @Composable () -> Unit
-) {
-    val context = LocalContext.current
-    val colorScheme = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        else -> lightColorScheme()
-    }
+fun OceanBlueTheme(content: @Composable () -> Unit) {
+    val scheme = darkColorScheme(
+        primary = CyanHighlightMid,
+        onPrimary = DeepNavyInk,
+        secondary = CyanHighlightLight,
+        onSecondary = DeepNavyInk,
+        background = OceanBottomNavy,
+        onBackground = TextPrimaryWhite,
+        surface = OceanDeepBlue,
+        onSurface = TextPrimaryWhite
+    )
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = scheme,
         content = content
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AutoHotspotScreen(
+fun AutoHotspotOceanApp(
     uiState: AutoHotspotUiState,
     onToggleAutomation: (Boolean) -> Unit,
     onSelectDevice: (PairedBluetoothDevice) -> Unit,
-    onRefreshDevices: () -> Unit,
+    onRefresh: () -> Unit,
     onStartWirelessPairing: () -> Unit,
     onReconnectBuiltInEngine: () -> Unit,
     onCancelWirelessPairing: () -> Unit,
-    onRequestShizuku: () -> Unit,
-    onTestHotspotNow: () -> Unit,
-    onDismissBanner: () -> Unit
+    onToggleHotspotNow: () -> Unit,
+    onClearLogs: () -> Unit
 ) {
     val context = LocalContext.current
-    var isDeviceSheetOpen by remember { mutableStateOf(false) }
-    var pendingPairingAfterNotifPermission by remember { mutableStateOf(false) }
+    var currentPage by rememberSaveable { mutableStateOf(AppPage.SETUP) }
+    var pendingPairingAfterPermission by rememberSaveable { mutableStateOf(false) }
 
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        onRefreshDevices()
-        if (pendingPairingAfterNotifPermission) {
-            pendingPairingAfterNotifPermission = false
-            val notifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        onRefresh()
+        if (pendingPairingAfterPermission) {
+            pendingPairingAfterPermission = false
+            val notifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                 results[Manifest.permission.POST_NOTIFICATIONS] == true ||
                 hasNotificationPermission(context)
-            if (notifGranted) {
+            if (notifOk) {
                 onStartWirelessPairing()
                 WirelessPairingService.openWirelessDebuggingSettings(context)
             }
         }
     }
 
-    val launchPairFlow: () -> Unit = {
+    val requestBluetoothAndNotificationPermissions: () -> Unit = {
+        val perms = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.toTypedArray()
+
+        if (perms.isNotEmpty()) {
+            runtimePermissionLauncher.launch(perms)
+        } else {
+            onRefresh()
+        }
+    }
+
+    val launchBuiltInEnginePairing: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission(context)) {
-            pendingPairingAfterNotifPermission = true
+            pendingPairingAfterPermission = true
             runtimePermissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
         } else {
             onStartWirelessPairing()
@@ -207,427 +227,308 @@ fun AutoHotspotScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = "AutoHotspot",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        StatusBadge(isActive = uiState.isAutomationEnabled)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+    val backgroundBrush = Brush.verticalGradient(
+        colors = listOf(
+            OceanTopBlue,
+            OceanMidBlue,
+            OceanDeepBlue,
+            OceanBottomNavy
+        )
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(brush = backgroundBrush)
+    ) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                OceanTopHeader(
+                    currentPage = currentPage,
+                    isAutomationEnabled = uiState.isAutomationEnabled,
+                    isHotspotActive = uiState.isHotspotActive
                 )
-            )
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            val showConditionalBanner = uiState.missingRequirements.isNotEmpty() && !uiState.isSetupBannerDismissed
-            AnimatedVisibility(
-                visible = showConditionalBanner,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                val primaryMissing = uiState.missingRequirements.firstOrNull()
-                if (primaryMissing != null) {
-                    ConditionalSetupBanner(
-                        missingRequirement = primaryMissing,
-                        totalMissingCount = uiState.missingRequirements.size,
-                        isXiaomiHyperOs = uiState.isXiaomiHyperOs,
-                        onFixRequirement = {
-                            handlePermissionFixAction(
-                                context = context,
-                                requirement = primaryMissing,
-                                onRequestRuntimePermissions = { perms ->
-                                    runtimePermissionLauncher.launch(perms)
-                                }
-                            )
-                        },
-                        onOpenXiaomiAutostart = {
-                            openXiaomiBackgroundPopupAndAutostartSettings(context)
-                        },
-                        onDismiss = onDismissBanner
-                    )
-                }
-            }
-
-            BuiltInEngineCard(
-                isXiaomiHyperOs = uiState.isXiaomiHyperOs,
-                isPaired = uiState.isBuiltInAdbPaired,
-                isDaemonActive = uiState.isBuiltInDaemonActive,
-                pairingState = uiState.pairingState,
-                isShizukuInstalled = uiState.isShizukuInstalled,
-                isShizukuRunning = uiState.isShizukuRunning,
-                isShizukuAuthorized = uiState.isShizukuAuthorized,
-                onStartPairing = launchPairFlow,
-                onReconnectNow = onReconnectBuiltInEngine,
-                onOpenDeveloperOptions = {
-                    WirelessPairingService.openWirelessDebuggingSettings(context)
-                },
-                onCancelPairing = onCancelWirelessPairing,
-                onUseOptionalShizuku = {
-                    when {
-                        uiState.isShizukuRunning -> onRequestShizuku()
-                        uiState.isShizukuInstalled -> openShizukuApp(context)
-                    }
-                }
-            )
-
-            PrimaryControlCard(
-                isEnabled = uiState.isAutomationEnabled,
-                hasSelectedDevice = uiState.targetDeviceAddress.isNotBlank(),
-                onToggle = onToggleAutomation
-            )
-
-            TargetDeviceSelectorCard(
-                selectedDeviceName = uiState.targetDeviceName,
-                selectedDeviceAddress = uiState.targetDeviceAddress,
-                onClick = {
-                    onRefreshDevices()
-                    isDeviceSheetOpen = true
-                }
-            )
-
-            LiveStatusCard(
-                targetDeviceName = uiState.targetDeviceName,
-                isBluetoothConnected = uiState.isTargetBluetoothConnected,
-                isHotspotOn = uiState.isHotspotActive,
-                isTestingHotspot = uiState.isTestingHotspot,
-                isBuiltInAdbPaired = uiState.isBuiltInAdbPaired,
-                isBuiltInDaemonActive = uiState.isBuiltInDaemonActive,
-                isShizukuAuthorized = uiState.isShizukuAuthorized,
-                debounceRemainingSec = uiState.activeDebounceRemainingSec,
-                manualOverrideProtected = uiState.manualOverrideProtected,
-                debounceConfiguredSec = uiState.disconnectDebounceSeconds,
-                lastEventMessage = uiState.lastEventMessage,
-                stageTrace = uiState.stageTrace,
-                onTestHotspotNow = onTestHotspotNow,
-                onStartOrPairBuiltIn = {
-                    if (uiState.isBuiltInAdbPaired) {
-                        onReconnectBuiltInEngine()
-                    } else {
-                        launchPairFlow()
-                    }
-                },
-                onOpenHotspotSettings = { HotspotController.launchTetherSettingsScreen(context) }
-            )
-        }
-    }
-
-    if (isDeviceSheetOpen) {
-        PairedDeviceBottomSheet(
-            pairedDevices = uiState.pairedDevices,
-            selectedAddress = uiState.targetDeviceAddress,
-            onSelectDevice = { device ->
-                onSelectDevice(device)
-                isDeviceSheetOpen = false
             },
-            onRefresh = onRefreshDevices,
-            onDismiss = { isDeviceSheetOpen = false }
-        )
-    }
-}
-
-@Composable
-private fun StatusBadge(isActive: Boolean) {
-    val containerColor = if (isActive) StatusGreenContainer else StatusRedContainer
-    val contentColor = if (isActive) StatusGreen else StatusRed
-
-    Surface(
-        color = containerColor,
-        contentColor = contentColor,
-        shape = RoundedCornerShape(8.dp)
-    ) {
-        Text(
-            text = if (isActive) "Active" else "Paused",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun BuiltInEngineCard(
-    isXiaomiHyperOs: Boolean,
-    isPaired: Boolean,
-    isDaemonActive: Boolean,
-    pairingState: WirelessPairingService.PairingUiState,
-    isShizukuInstalled: Boolean,
-    isShizukuRunning: Boolean,
-    isShizukuAuthorized: Boolean,
-    onStartPairing: () -> Unit,
-    onReconnectNow: () -> Unit,
-    onOpenDeveloperOptions: () -> Unit,
-    onCancelPairing: () -> Unit,
-    onUseOptionalShizuku: () -> Unit
-) {
-    val isPairingBusy = pairingState is WirelessPairingService.PairingUiState.SearchingPairing ||
-        pairingState is WirelessPairingService.PairingUiState.PairingPortFound ||
-        pairingState is WirelessPairingService.PairingUiState.PairingInProgress ||
-        pairingState is WirelessPairingService.PairingUiState.ConnectingDaemon
-
-    val (badgeText, badgeContainer, badgeContent) = when {
-        isDaemonActive -> Triple("Active (UID 2000)", StatusGreenContainer, StatusGreen)
-        isShizukuAuthorized -> Triple("Shizuku Fallback Active", StatusGreenContainer, StatusGreen)
-        isPairingBusy -> Triple("Connecting...", StatusAmberContainer, StatusAmber)
-        isPaired -> Triple("Standby (Rebooted)", StatusAmberContainer, StatusAmber)
-        else -> Triple("One-Time Setup", StatusRedContainer, StatusRed)
-    }
-
-    OutlinedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            bottomBar = {
+                OceanBottomNavBar(
+                    currentPage = currentPage,
+                    missingCount = uiState.missingRequirements.size,
+                    hasSelectedDevice = uiState.targetDeviceAddress.isNotBlank(),
+                    errorCount = uiState.logs.count { it.isError },
+                    onSelectPage = { currentPage = it }
+                )
+            }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (isDaemonActive || isShizukuAuthorized) {
-                        Icon(
-                            imageVector = Icons.Outlined.CheckCircle,
-                            contentDescription = null,
-                            tint = StatusGreen,
-                            modifier = Modifier.size(20.dp)
+                // Hero Balance-Style Hotspot Toggle Card (Visible across pages for 1-tap Hotspot control)
+                OceanHotspotHeroCard(
+                    isHotspotActive = uiState.isHotspotActive,
+                    isTestingHotspot = uiState.isTestingHotspot,
+                    targetDeviceName = uiState.targetDeviceName,
+                    isBluetoothConnected = uiState.isTargetBluetoothConnected,
+                    onToggleHotspotNow = onToggleHotspotNow
+                )
+
+                when (currentPage) {
+                    AppPage.SETUP -> {
+                        SetupSectionPage(
+                            uiState = uiState,
+                            onToggleAutomation = onToggleAutomation,
+                            onRequestPermissions = requestBluetoothAndNotificationPermissions,
+                            onStartEnginePairing = launchBuiltInEnginePairing,
+                            onReconnectEngine = onReconnectBuiltInEngine,
+                            onCancelPairing = onCancelWirelessPairing,
+                            onOpenWriteSettings = { openWriteSettingsScreen(context) },
+                            onRequestBatteryExemption = { requestIgnoreBatteryOptimizations(context) },
+                            onGoToBluetoothPage = { currentPage = AppPage.BLUETOOTH }
                         )
                     }
+
+                    AppPage.BLUETOOTH -> {
+                        BluetoothSectionPage(
+                            uiState = uiState,
+                            onSelectDevice = onSelectDevice,
+                            onRefreshDevices = requestBluetoothAndNotificationPermissions,
+                            onOpenSystemBluetooth = { openSystemBluetoothSettings(context) }
+                        )
+                    }
+
+                    AppPage.STATUS -> {
+                        StatusAndLogsSectionPage(
+                            uiState = uiState,
+                            onToggleHotspotNow = onToggleHotspotNow,
+                            onClearLogs = onClearLogs
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun OceanTopHeader(
+    currentPage: AppPage,
+    isAutomationEnabled: Boolean,
+    isHotspotActive: Boolean
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 22.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "AutoHotspot",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TextPrimaryWhite
+            )
+            Text(
+                text = currentPage.title,
+                fontSize = 13.sp,
+                color = TextSecondaryCyan
+            )
+        }
+
+        // Circular cyan badge inspired by "SR" avatar badge in theme.jpg
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(CircleShape)
+                .background(
+                    brush = Brush.linearGradient(
+                        colors = listOf(CyanHighlightLight, CyanHighlightDeep)
+                    )
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (isHotspotActive) "ON" else if (isAutomationEnabled) "AUTO" else "OFF",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = DeepNavyInk
+            )
+        }
+    }
+}
+
+/**
+ * Bright Cyan Gradient Hero Card modeled directly on the "Your Balance / + Top up" card in theme.jpg.
+ * Gives the user an ever-present, 1-click button to Enable or Disable Mobile Hotspot inside the app.
+ */
+@Composable
+private fun OceanHotspotHeroCard(
+    isHotspotActive: Boolean,
+    isTestingHotspot: Boolean,
+    targetDeviceName: String,
+    isBluetoothConnected: Boolean,
+    onToggleHotspotNow: () -> Unit
+) {
+    val cardBrush = Brush.horizontalGradient(
+        colors = listOf(
+            Color(0xFF7DD3FC),
+            Color(0xFF38BDF8),
+            Color(0xFF0096C7)
+        )
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(brush = cardBrush)
+            .padding(horizontal = 22.dp, vertical = 20.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Mobile Hotspot",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = DeepNavyInk.copy(alpha = 0.8f)
+                )
+                Text(
+                    text = if (isHotspotActive) "ACTIVE" else "INACTIVE",
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DeepNavyInk,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Bluetooth,
+                        contentDescription = null,
+                        tint = DeepNavyInk,
+                        modifier = Modifier.size(15.dp)
+                    )
                     Text(
-                        text = "Built-In Hotspot Engine",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        text = when {
+                            targetDeviceName.isBlank() -> "No device selected"
+                            isBluetoothConnected -> "$targetDeviceName • Connected"
+                            else -> "$targetDeviceName • Waiting"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = DeepNavyInk.copy(alpha = 0.85f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Surface(
-                    color = badgeContainer,
-                    contentColor = badgeContent,
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
             }
 
-            if (isPairingBusy) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                val statusText = when (pairingState) {
-                    is WirelessPairingService.PairingUiState.SearchingPairing -> pairingState.message
-                    is WirelessPairingService.PairingUiState.PairingPortFound -> pairingState.message
-                    is WirelessPairingService.PairingUiState.PairingInProgress -> pairingState.message
-                    is WirelessPairingService.PairingUiState.ConnectingDaemon -> pairingState.message
-                    else -> ""
-                }
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onOpenDeveloperOptions,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Text(
-                            text = "Open Developer Options",
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onCancelPairing,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Text(
-                            text = "Cancel",
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-            } else if (isDaemonActive) {
-                Text(
-                    text = "Native UID 2000 engine is running. Works on 4G/5G with zero external apps — safe to keep Wireless Debugging OFF.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else if (isPaired) {
-                Text(
-                    text = "Already paired! After a phone reboot, toggle Wireless Debugging ON — AutoHotspot will auto-reconnect silently in ~1s, or tap Start Engine Now.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onReconnectNow,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Text(
-                            text = "Start Engine Now",
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onOpenDeveloperOptions,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Text(
-                            text = "Open Wireless Debugging",
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    TextButton(
-                        onClick = onStartPairing,
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Text(text = "Re-Pair Code")
-                    }
-                }
-            } else {
-                val guide = if (isXiaomiHyperOs) {
-                    "No external Shizuku app needed. One-time Xiaomi HyperOS setup:\n" +
-                        "1. Tap Pair below (opens Developer Options)\n" +
-                        "2. Enable Wireless Debugging & 'USB debugging (Security settings)'\n" +
-                        "3. Tap 'Pair device with pairing code' and type the 6-digit code into the notification."
-                } else {
-                    "One-time Wireless Debugging pairing grants AutoHotspot native UID 2000 hotspot control without external apps."
-                }
-                Text(
-                    text = guide,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onStartPairing,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Text(
-                            text = "Pair via Wireless Debugging",
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
+            // Vertical divider inside hero card (fixed position because action column has fixed width)
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 14.dp)
+                    .width(1.dp)
+                    .height(64.dp)
+                    .background(DeepNavyInk.copy(alpha = 0.22f))
+            )
 
-                    if (!isShizukuAuthorized && (isShizukuRunning || isShizukuInstalled)) {
-                        TextButton(
-                            onClick = onUseOptionalShizuku,
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Text(
-                                text = if (isShizukuRunning) "Or Authorize Shizuku" else "Or Open Shizuku"
-                            )
-                        }
+            // 1-Tap Enable / Disable Hotspot Action Button (fixed 76dp width prevents horizontal shift)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .width(76.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(enabled = !isTestingHotspot) { onToggleHotspotNow() }
+                    .padding(vertical = 4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DeepNavyInk),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isTestingHotspot) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = CyanHighlightLight,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.PowerSettingsNew,
+                            contentDescription = "Toggle Hotspot",
+                            tint = CyanHighlightLight,
+                            modifier = Modifier.size(24.dp)
+                        )
                     }
                 }
-            }
-
-            if (pairingState is WirelessPairingService.PairingUiState.Error) {
-                Surface(
-                    color = StatusRedContainer.copy(alpha = 0.7f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = pairingState.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = StatusRed,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
-                }
-            } else if (pairingState is WirelessPairingService.PairingUiState.Success && isDaemonActive) {
-                Surface(
-                    color = StatusGreenContainer.copy(alpha = 0.7f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = pairingState.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = StatusGreen,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
-                }
+                Text(
+                    text = if (isTestingHotspot) {
+                        "Working..."
+                    } else if (isHotspotActive) {
+                        "Turn OFF"
+                    } else {
+                        "Turn ON"
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = DeepNavyInk,
+                    maxLines = 1,
+                    softWrap = false,
+                    textAlign = TextAlign.Center
+                )
             }
         }
     }
 }
 
+/**
+ * PAGE 1: SETUP SECTION ("Enable what is needed to work" in 3–4 clicks max)
+ */
 @Composable
-private fun PrimaryControlCard(
-    isEnabled: Boolean,
-    hasSelectedDevice: Boolean,
-    onToggle: (Boolean) -> Unit
+private fun SetupSectionPage(
+    uiState: AutoHotspotUiState,
+    onToggleAutomation: (Boolean) -> Unit,
+    onRequestPermissions: () -> Unit,
+    onStartEnginePairing: () -> Unit,
+    onReconnectEngine: () -> Unit,
+    onCancelPairing: () -> Unit,
+    onOpenWriteSettings: () -> Unit,
+    onRequestBatteryExemption: () -> Unit,
+    onGoToBluetoothPage: () -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isEnabled) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerLow
-            }
-        )
-    ) {
+    val btAndNotifReady = !uiState.missingRequirements.contains(MissingRequirement.BLUETOOTH_CONNECT) &&
+        !uiState.missingRequirements.contains(MissingRequirement.POST_NOTIFICATIONS)
+    val engineReady = !uiState.missingRequirements.contains(MissingRequirement.HOTSPOT_ENGINE)
+    val batteryReady = !uiState.missingRequirements.contains(MissingRequirement.BATTERY_OPTIMIZATION)
+
+    // Master Automation Switch Card (fixed single-line text so toggling never shifts height)
+    OceanGlassCard {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onToggle(!isEnabled) }
-                .padding(horizontal = 24.dp, vertical = 22.dp),
+                .heightIn(min = 48.dp)
+                .clickable { onToggleAutomation(!uiState.isAutomationEnabled) },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -636,465 +537,510 @@ private fun PrimaryControlCard(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "Hotspot Automation",
-                    style = MaterialTheme.typography.titleMedium,
+                    text = "Auto-Hotspot on Bluetooth",
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = TextPrimaryWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = when {
-                        !hasSelectedDevice -> "Select your Tesla or vehicle Bluetooth below to start"
-                        isEnabled -> "Monitoring ACL, A2DP & Hands-Free profiles in background"
-                        else -> "Service paused — hotspot will not toggle automatically"
+                    text = if (uiState.isAutomationEnabled) {
+                        "Enabled • Auto toggles Hotspot"
+                    } else {
+                        "Paused • Tap switch to enable"
                     },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    fontSize = 13.sp,
+                    color = TextSecondaryCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(modifier = Modifier.width(16.dp))
+            Spacer(modifier = Modifier.width(12.dp))
             Switch(
-                checked = isEnabled,
-                onCheckedChange = onToggle
+                checked = uiState.isAutomationEnabled,
+                onCheckedChange = onToggleAutomation,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = DeepNavyInk,
+                    checkedTrackColor = CyanHighlightLight,
+                    uncheckedThumbColor = TextSecondaryCyan,
+                    uncheckedTrackColor = OceanDeepBlue
+                )
             )
         }
+    }
+
+    Text(
+        text = "Quick Setup Checklist",
+        fontSize = 16.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = TextPrimaryWhite,
+        modifier = Modifier.padding(top = 4.dp)
+    )
+
+    OceanGlassCard {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            // Item 1: Bluetooth & Notifications Permission
+            SetupStepRow(
+                stepNumber = "1",
+                title = "Bluetooth & Alerts Access",
+                subtitle = if (btAndNotifReady) {
+                    "Granted and ready"
+                } else {
+                    "Allow AutoHotspot to detect your car Bluetooth"
+                },
+                isDone = btAndNotifReady,
+                actionLabel = "Enable",
+                onAction = onRequestPermissions
+            )
+
+            OceanHairlineDivider()
+
+            // Item 2: Self-Contained Hotspot Engine (Android 11+ Built-In Engine OR Android 8-10 Modify System Settings)
+            if (uiState.isAndroid11OrNewer) {
+                val pairingBusy = uiState.pairingState is WirelessPairingService.PairingUiState.SearchingPairing ||
+                    uiState.pairingState is WirelessPairingService.PairingUiState.PairingPortFound ||
+                    uiState.pairingState is WirelessPairingService.PairingUiState.PairingInProgress ||
+                    uiState.pairingState is WirelessPairingService.PairingUiState.ConnectingDaemon
+
+                val engineSubtitle = when {
+                    uiState.isBuiltInDaemonActive ->
+                        "Built-In Engine Active • Works offline on 4G/5G"
+                    pairingBusy ->
+                        when (val s = uiState.pairingState) {
+                            is WirelessPairingService.PairingUiState.SearchingPairing -> s.message
+                            is WirelessPairingService.PairingUiState.PairingPortFound -> s.message
+                            is WirelessPairingService.PairingUiState.PairingInProgress -> s.message
+                            is WirelessPairingService.PairingUiState.ConnectingDaemon -> s.message
+                            else -> "Pairing in progress..."
+                        }
+                    uiState.isBuiltInAdbPaired ->
+                        "Paired • Tap 'Start' once with Wireless Debugging ON"
+                    else ->
+                        "One-time Wireless Debugging pairing (no external app needed)"
+                }
+
+                SetupStepRow(
+                    stepNumber = "2",
+                    title = "Built-In Hotspot Engine",
+                    subtitle = engineSubtitle,
+                    isDone = uiState.isBuiltInDaemonActive,
+                    actionLabel = when {
+                        pairingBusy -> "Cancel"
+                        uiState.isBuiltInAdbPaired -> "Start"
+                        else -> "Pair"
+                    },
+                    onAction = {
+                        when {
+                            pairingBusy -> onCancelPairing()
+                            uiState.isBuiltInAdbPaired -> onReconnectEngine()
+                            else -> onStartEnginePairing()
+                        }
+                    }
+                )
+            } else {
+                SetupStepRow(
+                    stepNumber = "2",
+                    title = "System Hotspot Permission",
+                    subtitle = if (engineReady) {
+                        "Modify System Settings granted"
+                    } else {
+                        "Required on Android ${Build.VERSION.RELEASE} to toggle Hotspot"
+                    },
+                    isDone = engineReady,
+                    actionLabel = "Enable",
+                    onAction = onOpenWriteSettings
+                )
+            }
+
+            OceanHairlineDivider()
+
+            // Item 3: Background Battery Optimization
+            SetupStepRow(
+                stepNumber = "3",
+                title = "Background Reliability",
+                subtitle = if (batteryReady) {
+                    "Unrestricted background battery enabled"
+                } else {
+                    "Prevent phone from putting AutoHotspot to sleep"
+                },
+                isDone = batteryReady,
+                actionLabel = "Enable",
+                onAction = onRequestBatteryExemption
+            )
+        }
+    }
+
+    // Bottom CTA pill button (single-line truncated so device name never changes button height)
+    OutlinedButton(
+        onClick = onGoToBluetoothPage,
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(1.5.dp, CyanHighlightMid),
+        colors = ButtonDefaults.outlinedButtonColors(
+            contentColor = TextPrimaryWhite
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+    ) {
+        Text(
+            text = if (uiState.targetDeviceName.isNotBlank()) {
+                "Target: ${uiState.targetDeviceName}"
+            } else {
+                "Next: Select Bluetooth Device"
+            },
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
 @Composable
-private fun TargetDeviceSelectorCard(
-    selectedDeviceName: String,
-    selectedDeviceAddress: String,
-    onClick: () -> Unit
+private fun SetupStepRow(
+    stepNumber: String,
+    title: String,
+    subtitle: String,
+    isDone: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit
 ) {
-    val hasSelection = selectedDeviceAddress.isNotBlank()
-
-    OutlinedCard(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(20.dp)
+            .heightIn(min = 56.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
+            modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.secondaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Bluetooth,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Target Bluetooth Device",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = if (hasSelection) selectedDeviceName else "Choose a paired device",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (hasSelection) {
-                        Text(
-                            text = selectedDeviceAddress,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(
+                        brush = Brush.linearGradient(
+                            colors = if (isDone) {
+                                listOf(CyanHighlightLight, CyanHighlightDeep)
+                            } else {
+                                listOf(OceanMidBlue, OceanDeepBlue)
+                            }
                         )
-                    }
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = CyanHighlightMid.copy(alpha = 0.6f),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isDone) {
+                    Icon(
+                        imageVector = Icons.Outlined.Check,
+                        contentDescription = "Ready",
+                        tint = DeepNavyInk,
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    Text(
+                        text = stepNumber,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimaryWhite
+                    )
                 }
             }
 
-            Icon(
-                imageVector = Icons.Outlined.KeyboardArrowDown,
-                contentDescription = "Select device",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimaryWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = TextSecondaryCyan,
+                    minLines = 2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
-    }
-}
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun LiveStatusCard(
-    targetDeviceName: String,
-    isBluetoothConnected: Boolean,
-    isHotspotOn: Boolean,
-    isTestingHotspot: Boolean,
-    isBuiltInAdbPaired: Boolean,
-    isBuiltInDaemonActive: Boolean,
-    isShizukuAuthorized: Boolean,
-    debounceRemainingSec: Int?,
-    manualOverrideProtected: Boolean,
-    debounceConfiguredSec: Long,
-    lastEventMessage: String,
-    stageTrace: List<String>,
-    onTestHotspotNow: () -> Unit,
-    onStartOrPairBuiltIn: () -> Unit,
-    onOpenHotspotSettings: () -> Unit
-) {
-    val privilegedEngineReady = isBuiltInDaemonActive || isShizukuAuthorized
+        Spacer(modifier = Modifier.width(12.dp))
 
-    OutlinedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp)
-    ) {
-        Column(
+        // Fixed-width, fixed-height right slot guarantees zero horizontal or vertical shift
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .width(88.dp)
+                .height(40.dp),
+            contentAlignment = Alignment.Center
         ) {
-            // Header row: weight(1f) on left prevents Test Hotspot button from ever squishing
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = "Live Status",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    val engineBadge = when {
-                        isBuiltInDaemonActive -> "Built-In UID 2000 Ready"
-                        isShizukuAuthorized -> "Shizuku UID 2000 Ready"
-                        isBuiltInAdbPaired -> "Built-In Engine Standby"
-                        else -> "Engine Pairing Needed"
-                    }
-                    Text(
-                        text = engineBadge,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = when {
-                            privilegedEngineReady -> StatusGreen
-                            isBuiltInAdbPaired -> StatusAmber
-                            else -> StatusRed
-                        }
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Button(
-                    onClick = onTestHotspotNow,
-                    enabled = !isTestingHotspot,
+            if (isDone) {
+                Text(
+                    text = "Ready",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CyanHighlightLight,
+                    maxLines = 1,
+                    softWrap = false,
+                    textAlign = TextAlign.Center
+                )
+            } else {
+                OutlinedButton(
+                    onClick = onAction,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.heightIn(min = 48.dp)
+                    border = BorderStroke(1.dp, CyanHighlightMid),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = TextPrimaryWhite
+                    ),
+                    modifier = Modifier.fillMaxSize()
                 ) {
                     Text(
-                        text = when {
-                            isTestingHotspot -> "Toggling..."
-                            isHotspotOn -> "Test Turn OFF"
-                            else -> "Test Hotspot ON"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
+                        text = actionLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         softWrap = false
                     )
                 }
             }
+        }
+    }
+}
 
+/**
+ * PAGE 2: BLUETOOTH DEVICE SELECTION SECTION (Styled after the "Cards" screen in theme.jpg)
+ */
+@Composable
+private fun BluetoothSectionPage(
+    uiState: AutoHotspotUiState,
+    onSelectDevice: (PairedBluetoothDevice) -> Unit,
+    onRefreshDevices: () -> Unit,
+    onOpenSystemBluetooth: () -> Unit
+) {
+    val hasSelection = uiState.targetDeviceAddress.isNotBlank()
+
+    // Active Target Bluetooth Showcase Card (Modeled after the "BANK NAME / 1234 5678..." card in theme.jpg)
+    OceanGlassCard {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            brush = Brush.linearGradient(
+                                colors = listOf(CyanHighlightLight, CyanHighlightDeep)
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Bluetooth,
                         contentDescription = null,
-                        tint = if (isBluetoothConnected) StatusGreen else StatusRed,
-                        modifier = Modifier.size(20.dp)
+                        tint = DeepNavyInk,
+                        modifier = Modifier.size(22.dp)
                     )
-                    Column {
-                        Text(
-                            text = "Target Bluetooth Device",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        if (targetDeviceName.isNotBlank()) {
-                            Text(
-                                text = targetDeviceName,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
                 }
-
                 Text(
-                    text = if (isBluetoothConnected) "Connected" else "Disconnected",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = if (uiState.isTargetBluetoothConnected) "CONNECTED" else "TARGET DEVICE",
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (isBluetoothConnected) StatusGreen else StatusRed
+                    color = CyanHighlightLight
                 )
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.WifiTethering,
-                        contentDescription = null,
-                        tint = if (isHotspotOn) StatusGreen else StatusRed,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Column {
-                        Text(
-                            text = "Mobile Hotspot",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        val subLabel = when {
-                            debounceRemainingSec != null -> "Turning OFF in ${debounceRemainingSec}s (debounce)"
-                            manualOverrideProtected -> "Manual override guard active"
-                            else -> "${debounceConfiguredSec}s disconnect debounce enabled"
-                        }
-                        Text(
-                            text = subLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                Text(
-                    text = if (isHotspotOn) "ON" else "OFF",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isHotspotOn) StatusGreen else StatusRed
-                )
-            }
-
-            if (lastEventMessage.isNotBlank()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                Text(
-                    text = lastEventMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            if (stageTrace.isNotEmpty()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "Hardware Verification Trace:",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        stageTrace.forEach { line ->
-                            Text(
-                                text = "• $line",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        if (!privilegedEngineReady) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = onStartOrPairBuiltIn,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.heightIn(min = 44.dp)
-                                ) {
-                                    Text(
-                                        text = if (isBuiltInAdbPaired) {
-                                            "Start Built-In Engine"
-                                        } else {
-                                            "Pair via Wireless Debugging"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = onOpenHotspotSettings,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.heightIn(min = 44.dp)
-                                ) {
-                                    Text(
-                                        text = "Open Hotspot Settings",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ConditionalSetupBanner(
-    missingRequirement: MissingRequirement,
-    totalMissingCount: Int,
-    isXiaomiHyperOs: Boolean,
-    onFixRequirement: () -> Unit,
-    onOpenXiaomiAutostart: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val (title, description, buttonLabel) = when (missingRequirement) {
-        MissingRequirement.BLUETOOTH_CONNECT -> Triple(
-            "Bluetooth Permission Required",
-            "Grant Nearby Devices (BLUETOOTH_CONNECT) permission so AutoHotspot can detect your Tesla or vehicle Bluetooth connection.",
-            "Grant Bluetooth Access"
-        )
-        MissingRequirement.POST_NOTIFICATIONS -> Triple(
-            "Notification Permission Required",
-            "Required on Android 13+ for the quick-reply Wireless Debugging pairing code input and persistent monitor status.",
-            "Allow Notifications"
-        )
-        MissingRequirement.WRITE_SETTINGS -> Triple(
-            "Modify System Settings",
-            "Optional fallback permission for direct hotspot APIs (automatically granted once the Built-In UID 2000 Engine starts).",
-            "Open System Settings"
-        )
-        MissingRequirement.BATTERY_OPTIMIZATION -> Triple(
-            "Unrestricted Battery Recommended",
-            "Exempt AutoHotspot from battery optimization so Xiaomi HyperOS / Android Doze does not suspend Bluetooth monitoring.",
-            "Allow Unrestricted Battery"
-        )
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f)
-        )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.WarningAmber,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                    Text(
-                        text = if (totalMissingCount > 1) "$title (+${totalMissingCount - 1} more)" else title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                }
-
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "Dismiss setup warning",
-                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
             }
 
             Text(
-                text = description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer
+                text = if (hasSelection) {
+                    uiState.targetDeviceAddress.replace(":", "  ")
+                } else {
+                    "--  --  --  --  --  --"
+                },
+                fontSize = 19.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
+                color = TextPrimaryWhite,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
-                    onClick = onFixRequirement,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Settings,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = buttonLabel)
-                }
+                Text(
+                    text = if (hasSelection) uiState.targetDeviceName else "Tap a paired device below",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = TextSecondaryCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Icon(
+                    imageVector = Icons.Outlined.WifiTethering,
+                    contentDescription = null,
+                    tint = CyanHighlightLight,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
 
-                if (isXiaomiHyperOs) {
-                    OutlinedButton(
-                        onClick = onOpenXiaomiAutostart,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Paired Bluetooth Devices",
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = TextPrimaryWhite
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onRefreshDevices) {
+                Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = "Refresh",
+                    tint = CyanHighlightLight,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Refresh",
+                    fontSize = 13.sp,
+                    color = CyanHighlightLight
+                )
+            }
+        }
+    }
+
+    OceanGlassCard {
+        if (uiState.pairedDevices.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "No paired Bluetooth devices found",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = TextPrimaryWhite
+                )
+                Text(
+                    text = "Grant Bluetooth permission or pair your vehicle in Android Bluetooth Settings.",
+                    fontSize = 12.sp,
+                    color = TextSecondaryCyan
+                )
+                OutlinedButton(
+                    onClick = onOpenSystemBluetooth,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, CyanHighlightMid),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimaryWhite)
+                ) {
+                    Text(text = "Open Bluetooth Settings")
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                uiState.pairedDevices.forEachIndexed { index, device ->
+                    val isSelected = device.address.equals(uiState.targetDeviceAddress, ignoreCase = true)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelectDevice(device) }
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(text = "Xiaomi Autostart & Perms")
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        brush = Brush.linearGradient(
+                                            colors = if (isSelected) {
+                                                listOf(CyanHighlightLight, CyanHighlightDeep)
+                                            } else {
+                                                listOf(OceanMidBlue, OceanDeepBlue)
+                                            }
+                                        )
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isSelected) Icons.Outlined.Check else Icons.Outlined.Bluetooth,
+                                    contentDescription = null,
+                                    tint = if (isSelected) DeepNavyInk else CyanHighlightLight,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = device.name,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimaryWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = device.address,
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = TextSecondaryCyan,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        // Fixed width label box so "Selected" vs "Select" never nudges left column
+                        Box(
+                            modifier = Modifier.width(72.dp),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            Text(
+                                text = if (isSelected) "Selected" else "Select",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isSelected) CyanHighlightLight else TextMutedBlue,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    if (index < uiState.pairedDevices.lastIndex) {
+                        OceanHairlineDivider()
                     }
                 }
             }
@@ -1102,111 +1048,202 @@ private fun ConditionalSetupBanner(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * PAGE 3: STATUS DISPLAY & ERROR LOGS SECTION (Styled after "History Transaction" in theme.jpg)
+ */
 @Composable
-private fun PairedDeviceBottomSheet(
-    pairedDevices: List<PairedBluetoothDevice>,
-    selectedAddress: String,
-    onSelectDevice: (PairedBluetoothDevice) -> Unit,
-    onRefresh: () -> Unit,
-    onDismiss: () -> Unit
+private fun StatusAndLogsSectionPage(
+    uiState: AutoHotspotUiState,
+    onToggleHotspotNow: () -> Unit,
+    onClearLogs: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // Live Summary Metrics Card
+    OceanGlassCard {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            StatusRowItem(
+                label = "Hotspot State",
+                value = if (uiState.isHotspotActive) "ON" else "OFF",
+                highlight = uiState.isHotspotActive
+            )
+            OceanHairlineDivider()
+            StatusRowItem(
+                label = "Bluetooth Link",
+                value = when {
+                    uiState.targetDeviceName.isBlank() -> "Not selected"
+                    uiState.isTargetBluetoothConnected -> "Connected (${uiState.targetDeviceName})"
+                    else -> "Disconnected (${uiState.targetDeviceName})"
+                },
+                highlight = uiState.isTargetBluetoothConnected
+            )
+            OceanHairlineDivider()
+            StatusRowItem(
+                label = "Control Engine",
+                value = when {
+                    uiState.isBuiltInDaemonActive -> "Built-In Engine (Ready)"
+                    uiState.hasWriteSettings -> "System Settings API"
+                    else -> "Setup Needed"
+                },
+                highlight = uiState.isBuiltInDaemonActive || uiState.hasWriteSettings
+            )
+            OceanHairlineDivider()
+            Text(
+                text = uiState.lastEventMessage,
+                fontSize = 13.sp,
+                color = TextSecondaryCyan,
+                minLines = 2,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    // Explicit Full-Width Enable / Disable Hotspot Button
+    Button(
+        onClick = onToggleHotspotNow,
+        enabled = !uiState.isTestingHotspot,
+        shape = RoundedCornerShape(50),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = CyanHighlightMid,
+            contentColor = DeepNavyInk
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Select Paired Bluetooth Device",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "For Tesla: Select your main Tesla vehicle audio/phone entry (not the 'S...C' BLE key)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                IconButton(onClick = onRefresh) {
-                    Icon(
-                        imageVector = Icons.Outlined.Refresh,
-                        contentDescription = "Refresh paired devices"
-                    )
-                }
+        Icon(
+            imageVector = Icons.Outlined.PowerSettingsNew,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = when {
+                uiState.isTestingHotspot -> "Toggling Hotspot..."
+                uiState.isHotspotActive -> "Disable Mobile Hotspot"
+                else -> "Enable Mobile Hotspot"
+            },
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+
+    // Activity & Error Logs Header (fixed height so Clear button appearing/disappearing never shifts logs)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(36.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Activity & Error Logs",
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = TextPrimaryWhite
+        )
+        if (uiState.logs.isNotEmpty() || uiState.stageTrace.isNotEmpty()) {
+            TextButton(onClick = onClearLogs) {
+                Text(
+                    text = "Clear",
+                    fontSize = 13.sp,
+                    color = CyanHighlightLight
+                )
             }
+        }
+    }
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            if (pairedDevices.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "No Paired Bluetooth Devices Found",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "Pair your Tesla or car stereo in Android Bluetooth Settings first, and ensure Nearby Devices permission is granted.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    items(
-                        items = pairedDevices,
-                        key = { it.address }
-                    ) { device ->
-                        val isSelected = device.address.equals(selectedAddress, ignoreCase = true)
+    // Error & Activity Logs Container (Modeled after "History Transaction" in theme.jpg)
+    OceanGlassCard {
+        if (uiState.logs.isEmpty() && uiState.stageTrace.isEmpty()) {
+            Text(
+                text = "No error logs or events recorded yet. Tap 'Enable Mobile Hotspot' above to test.",
+                fontSize = 13.sp,
+                color = TextSecondaryCyan,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                uiState.logs.forEachIndexed { index, item ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onSelectDevice(device) }
-                                .padding(horizontal = 12.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        brush = Brush.linearGradient(
+                                            colors = if (item.isError) {
+                                                listOf(Color(0xFFEF4444), Color(0xFFB91C1C))
+                                            } else {
+                                                listOf(CyanHighlightLight, CyanHighlightDeep)
+                                            }
+                                        )
+                                    ),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = device.name,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                                )
-                                Text(
-                                    text = device.address,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                Icon(
+                                    imageVector = if (item.isError) Icons.Outlined.ErrorOutline else Icons.Outlined.Check,
+                                    contentDescription = null,
+                                    tint = if (item.isError) TextPrimaryWhite else DeepNavyInk,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-                            RadioButton(
-                                selected = isSelected,
-                                onClick = { onSelectDevice(device) }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = item.title,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (item.isError) CoralErrorLight else TextPrimaryWhite
+                                )
+                                Text(
+                                    text = item.detail,
+                                    fontSize = 12.sp,
+                                    color = TextSecondaryCyan
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = item.timestamp,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = TextMutedBlue,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+
+                    if (index < uiState.logs.lastIndex || uiState.stageTrace.isNotEmpty()) {
+                        OceanHairlineDivider()
+                    }
+                }
+
+                if (uiState.stageTrace.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Diagnostic Trace:",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CyanHighlightLight
+                        )
+                        uiState.stageTrace.forEach { line ->
+                            Text(
+                                text = "• $line",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = TextSecondaryCyan
                             )
                         }
                     }
@@ -1214,6 +1251,150 @@ private fun PairedDeviceBottomSheet(
             }
         }
     }
+}
+
+@Composable
+private fun StatusRowItem(
+    label: String,
+    value: String,
+    highlight: Boolean
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(24.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontSize = 14.sp,
+            color = TextSecondaryCyan,
+            maxLines = 1,
+            softWrap = false
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = value,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (highlight) CyanHighlightLight else TextPrimaryWhite,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+/**
+ * Minimalist 3-Tab Bottom Navigation Bar with equal 1/3 tab widths and overlay count badges
+ * so icons and labels never shift horizontally when status counts change.
+ */
+@Composable
+private fun OceanBottomNavBar(
+    currentPage: AppPage,
+    missingCount: Int,
+    hasSelectedDevice: Boolean,
+    errorCount: Int,
+    onSelectPage: (AppPage) -> Unit
+) {
+    Surface(
+        color = OceanBottomNavy.copy(alpha = 0.92f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column {
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = GlassCardBorder.copy(alpha = 0.35f)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppPage.entries.forEach { page ->
+                    val selected = currentPage == page
+                    val badgeText = when (page) {
+                        AppPage.SETUP -> if (missingCount > 0) "$missingCount" else null
+                        AppPage.BLUETOOTH -> if (!hasSelectedDevice) "!" else null
+                        AppPage.STATUS -> if (errorCount > 0) "$errorCount" else null
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelectPage(page) }
+                            .padding(vertical = 6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(44.dp)
+                                .height(26.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = page.icon,
+                                contentDescription = page.title,
+                                tint = if (selected) CyanHighlightLight else TextSecondaryCyan.copy(alpha = 0.55f),
+                                modifier = Modifier.size(24.dp)
+                            )
+                            if (badgeText != null) {
+                                Text(
+                                    text = badgeText,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (page == AppPage.STATUS) CoralErrorLight else CyanHighlightLight,
+                                    modifier = Modifier.align(Alignment.TopEnd)
+                                )
+                            }
+                        }
+                        Text(
+                            text = page.title,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selected) CyanHighlightLight else TextSecondaryCyan.copy(alpha = 0.6f),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OceanGlassCard(
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(GlassCardBg)
+            .border(
+                width = 1.dp,
+                color = GlassCardBorder,
+                shape = RoundedCornerShape(20.dp)
+            )
+            .padding(horizontal = 18.dp, vertical = 16.dp)
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun OceanHairlineDivider() {
+    HorizontalDivider(
+        thickness = 1.dp,
+        color = GlassCardBorder.copy(alpha = 0.35f)
+    )
 }
 
 private fun hasNotificationPermission(context: Context): Boolean {
@@ -1227,81 +1408,40 @@ private fun hasNotificationPermission(context: Context): Boolean {
     }
 }
 
-@SuppressLint("BatteryLife")
-private fun handlePermissionFixAction(
-    context: Context,
-    requirement: MissingRequirement,
-    onRequestRuntimePermissions: (Array<String>) -> Unit
-) {
-    when (requirement) {
-        MissingRequirement.BLUETOOTH_CONNECT -> {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                onRequestRuntimePermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
-            }
-        }
-        MissingRequirement.POST_NOTIFICATIONS -> {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                onRequestRuntimePermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
-            }
-        }
-        MissingRequirement.WRITE_SETTINGS -> {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_WRITE_SETTINGS,
-                Uri.parse("package:${context.packageName}")
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-        }
-        MissingRequirement.BATTERY_OPTIMIZATION -> {
-            val intent = Intent(
-                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                Uri.parse("package:${context.packageName}")
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-        }
-    }
-}
-
-private fun openShizukuApp(context: Context) {
-    val shizukuLaunch = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
-    if (shizukuLaunch != null) {
-        shizukuLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(shizukuLaunch)
-    }
-}
-
-private fun openXiaomiBackgroundPopupAndAutostartSettings(context: Context) {
-    val miuiPermIntent = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
-        setClassName(
-            "com.miui.securitycenter",
-            "com.miui.permcenter.permissions.PermissionsEditorActivity"
-        )
-        putExtra("extra_pkgname", context.packageName)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    if (runCatching { context.startActivity(miuiPermIntent); true }.getOrDefault(false)) {
-        return
-    }
-
-    val autostartIntent = Intent().apply {
-        component = ComponentName(
-            "com.miui.securitycenter",
-            "com.miui.permcenter.autostart.AutoStartManagementActivity"
-        )
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    if (runCatching { context.startActivity(autostartIntent); true }.getOrDefault(false)) {
-        return
-    }
-
-    val fallbackIntent = Intent(
-        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+private fun openWriteSettingsScreen(context: Context) {
+    val intent = Intent(
+        Settings.ACTION_MANAGE_WRITE_SETTINGS,
         Uri.parse("package:${context.packageName}")
     ).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    context.startActivity(fallbackIntent)
+    runCatching { context.startActivity(intent) }
+}
+
+@SuppressLint("BatteryLife")
+private fun requestIgnoreBatteryOptimizations(context: Context) {
+    val directIntent = Intent(
+        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.parse("package:${context.packageName}")
+    ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val launched = runCatching {
+        context.startActivity(directIntent)
+        true
+    }.getOrDefault(false)
+
+    if (!launched) {
+        val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(fallback) }
+    }
+}
+
+private fun openSystemBluetoothSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
 }

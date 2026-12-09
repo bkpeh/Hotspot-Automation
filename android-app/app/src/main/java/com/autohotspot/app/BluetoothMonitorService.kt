@@ -47,6 +47,14 @@ import kotlinx.coroutines.withContext
  */
 class BluetoothMonitorService : LifecycleService() {
 
+    data class HotspotLogItem(
+        val id: Long,
+        val timestamp: String,
+        val title: String,
+        val detail: String,
+        val isError: Boolean
+    )
+
     data class LiveServiceStatus(
         val isServiceRunning: Boolean = false,
         val isTargetBluetoothConnected: Boolean = false,
@@ -55,7 +63,8 @@ class BluetoothMonitorService : LifecycleService() {
         val manualOverrideProtected: Boolean = false,
         val activeEngine: String = "Idle",
         val lastEventMessage: String = "Ready",
-        val stageTrace: List<String> = emptyList()
+        val stageTrace: List<String> = emptyList(),
+        val logs: List<HotspotLogItem> = emptyList()
     )
 
     companion object {
@@ -73,6 +82,44 @@ class BluetoothMonitorService : LifecycleService() {
 
         private val _liveStatus = MutableStateFlow(LiveServiceStatus())
         val liveStatus: StateFlow<LiveServiceStatus> = _liveStatus.asStateFlow()
+
+        @Volatile
+        private var manualInAppHotspotHold: Boolean = false
+
+        fun setManualInAppHotspotHold(hold: Boolean) {
+            manualInAppHotspotHold = hold
+        }
+
+        private fun formatNowTime(): String {
+            val cal = java.util.Calendar.getInstance()
+            return String.format(
+                java.util.Locale.US,
+                "%02d:%02d:%02d",
+                cal.get(java.util.Calendar.HOUR_OF_DAY),
+                cal.get(java.util.Calendar.MINUTE),
+                cal.get(java.util.Calendar.SECOND)
+            )
+        }
+
+        fun appendLog(title: String, detail: String, isError: Boolean) {
+            val entry = HotspotLogItem(
+                id = System.nanoTime(),
+                timestamp = formatNowTime(),
+                title = title,
+                detail = detail,
+                isError = isError
+            )
+            val updated = (listOf(entry) + _liveStatus.value.logs).take(30)
+            _liveStatus.value = _liveStatus.value.copy(logs = updated)
+        }
+
+        fun clearLogs() {
+            _liveStatus.value = _liveStatus.value.copy(
+                logs = emptyList(),
+                stageTrace = emptyList(),
+                lastEventMessage = "Logs cleared"
+            )
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, BluetoothMonitorService::class.java).apply {
@@ -100,8 +147,13 @@ class BluetoothMonitorService : LifecycleService() {
                     _liveStatus.value = _liveStatus.value.copy(
                         isHotspotActive = result.enabled,
                         activeEngine = result.engineUsed,
-                        lastEventMessage = "Verified (${result.engineUsed}): ${result.message}",
+                        lastEventMessage = result.message,
                         stageTrace = result.stageTrace
+                    )
+                    appendLog(
+                        title = if (result.enabled) "Hotspot Enabled" else "Hotspot Disabled",
+                        detail = "${result.message} (${result.engineUsed})",
+                        isError = false
                     )
                 }
                 is HotspotController.HotspotResult.PermissionRequired -> {
@@ -110,12 +162,22 @@ class BluetoothMonitorService : LifecycleService() {
                         lastEventMessage = result.instructions,
                         stageTrace = result.stageTrace
                     )
+                    appendLog(
+                        title = "Setup Required",
+                        detail = result.instructions,
+                        isError = true
+                    )
                 }
                 is HotspotController.HotspotResult.RestrictedError -> {
                     _liveStatus.value = _liveStatus.value.copy(
                         isHotspotActive = currentHotspotOn,
                         lastEventMessage = result.reason,
                         stageTrace = result.stageTrace
+                    )
+                    appendLog(
+                        title = "Hotspot Error",
+                        detail = result.reason,
+                        isError = true
                     )
                 }
             }
@@ -211,6 +273,7 @@ class BluetoothMonitorService : LifecycleService() {
     private val isPassiveResolving = AtomicBoolean(false)
     private val isPassiveConnecting = AtomicBoolean(false)
     private var rebootReminderPostedThisSession = false
+    private var lastAutoDisableErrorAtMs = 0L
 
     private val bluetoothManager: BluetoothManager? by lazy {
         getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -235,8 +298,20 @@ class BluetoothMonitorService : LifecycleService() {
 
             if (action == BluetoothAdapter.ACTION_STATE_CHANGED) {
                 val adapterState = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
-                if (adapterState == BluetoothAdapter.STATE_ON) {
-                    lifecycleScope.launch { performInitialStateCheck() }
+                when (adapterState) {
+                    BluetoothAdapter.STATE_ON -> {
+                        lifecycleScope.launch { performInitialStateCheck() }
+                    }
+                    BluetoothAdapter.STATE_TURNING_OFF,
+                    BluetoothAdapter.STATE_OFF -> {
+                        lifecycleScope.launch {
+                            val prefs = preferencesRepository.getSnapshot()
+                            if (prefs.isAutomationEnabled) {
+                                manualInAppHotspotHold = false
+                                handleTargetDeviceDisconnected()
+                            }
+                        }
+                    }
                 }
                 return
             }
@@ -425,35 +500,39 @@ class BluetoothMonitorService : LifecycleService() {
             Log.i(TAG, "Initial check: Target device ${prefs.targetDeviceName} is already connected.")
             handleTargetDeviceConnected(prefs)
         } else {
-            if (currentHotspotOn && !prefs.wasEnabledByAutomation) {
-                _liveStatus.value = _liveStatus.value.copy(
-                    isTargetBluetoothConnected = false,
-                    isHotspotActive = true,
-                    manualOverrideProtected = true,
-                    lastEventMessage = "Manual Hotspot override active (protected)"
-                )
+            if (currentHotspotOn && !manualInAppHotspotHold) {
+                Log.i(TAG, "Initial check: Target device not connected — disabling Hotspot.")
+                handleTargetDeviceDisconnected()
             } else {
                 _liveStatus.value = _liveStatus.value.copy(
                     isTargetBluetoothConnected = false,
                     isHotspotActive = currentHotspotOn,
-                    manualOverrideProtected = false,
-                    lastEventMessage = "Listening for ${prefs.targetDeviceName}"
+                    manualOverrideProtected = currentHotspotOn && manualInAppHotspotHold,
+                    lastEventMessage = if (currentHotspotOn && manualInAppHotspotHold) {
+                        "Hotspot kept ON (manual in-app toggle)"
+                    } else {
+                        "Listening for ${prefs.targetDeviceName}"
+                    }
                 )
+                updateNotification("Waiting for ${prefs.targetDeviceName} • Hotspot: ${if (currentHotspotOn) "ON" else "OFF"}")
             }
-            updateNotification("Waiting for ${prefs.targetDeviceName} • Hotspot: ${if (currentHotspotOn) "ON" else "OFF"}")
         }
     }
 
     private suspend fun handleTargetDeviceConnected(prefs: AutoHotspotPreferences) {
         disconnectDebounceJob?.cancel()
         disconnectDebounceJob = null
+        manualInAppHotspotHold = false
+        lastAutoDisableErrorAtMs = 0L
 
         val wasAlreadyOn = hotspotController.isHotspotEnabled()
         if (wasAlreadyOn) {
+            preferencesRepository.setWasEnabledByAutomation(true)
             _liveStatus.value = _liveStatus.value.copy(
                 isTargetBluetoothConnected = true,
                 isHotspotActive = true,
                 activeDebounceRemainingSec = null,
+                manualOverrideProtected = false,
                 lastEventMessage = "${prefs.targetDeviceName} connected (Hotspot already ON)"
             )
             updateNotification("${prefs.targetDeviceName} Connected • Hotspot ON")
@@ -476,6 +555,11 @@ class BluetoothMonitorService : LifecycleService() {
                     lastEventMessage = "${prefs.targetDeviceName} connected → Hotspot ON (${result.engineUsed})",
                     stageTrace = result.stageTrace
                 )
+                appendLog(
+                    title = "${prefs.targetDeviceName} Connected",
+                    detail = "Hotspot turned ON (${result.engineUsed})",
+                    isError = false
+                )
                 updateNotification("${prefs.targetDeviceName} Connected • Hotspot ON")
             }
             is HotspotController.HotspotResult.PermissionRequired -> {
@@ -485,6 +569,11 @@ class BluetoothMonitorService : LifecycleService() {
                     activeDebounceRemainingSec = null,
                     lastEventMessage = result.instructions,
                     stageTrace = result.stageTrace
+                )
+                appendLog(
+                    title = "Setup Required",
+                    detail = result.instructions,
+                    isError = true
                 )
                 updateNotification("Setup required to start Hotspot")
             }
@@ -496,7 +585,12 @@ class BluetoothMonitorService : LifecycleService() {
                     lastEventMessage = result.reason,
                     stageTrace = result.stageTrace
                 )
-                updateNotification("Xiaomi HyperOS setup needed — tap notification")
+                appendLog(
+                    title = "Hotspot Error",
+                    detail = result.reason,
+                    isError = true
+                )
+                updateNotification("Hotspot setup needed — tap notification")
             }
         }
     }
@@ -512,22 +606,18 @@ class BluetoothMonitorService : LifecycleService() {
             isHotspotActive = isHotspotOn
         )
 
-        if (isHotspotOn && !latestPrefs.wasEnabledByAutomation) {
-            Log.i(TAG, "Manual Override Guard: Hotspot was enabled manually. Skipping auto-disable.")
-            _liveStatus.value = _liveStatus.value.copy(
-                manualOverrideProtected = true,
-                activeDebounceRemainingSec = null,
-                lastEventMessage = "Bluetooth disconnected • Hotspot kept ON (Manual override guard)"
-            )
-            updateNotification("Disconnected • Hotspot kept ON (Manual Override)")
-            return
-        }
-
         if (!isHotspotOn) {
             preferencesRepository.setWasEnabledByAutomation(false)
+            manualInAppHotspotHold = false
             _liveStatus.value = _liveStatus.value.copy(
                 activeDebounceRemainingSec = null,
+                manualOverrideProtected = false,
                 lastEventMessage = "${latestPrefs.targetDeviceName} disconnected"
+            )
+            appendLog(
+                title = "${latestPrefs.targetDeviceName} Disconnected",
+                detail = "Hotspot is already OFF",
+                isError = false
             )
             updateNotification("Waiting for ${latestPrefs.targetDeviceName} • Hotspot OFF")
             return
@@ -560,6 +650,7 @@ class BluetoothMonitorService : LifecycleService() {
 
             when (result) {
                 is HotspotController.HotspotResult.Success -> {
+                    lastAutoDisableErrorAtMs = 0L
                     preferencesRepository.setWasEnabledByAutomation(false)
                     _liveStatus.value = _liveStatus.value.copy(
                         isHotspotActive = false,
@@ -569,20 +660,37 @@ class BluetoothMonitorService : LifecycleService() {
                         lastEventMessage = "Debounce elapsed → Hotspot turned OFF (${result.engineUsed})",
                         stageTrace = result.stageTrace
                     )
+                    appendLog(
+                        title = "${latestPrefs.targetDeviceName} Disconnected",
+                        detail = "Hotspot turned OFF (${result.engineUsed})",
+                        isError = false
+                    )
                     updateNotification("Waiting for ${latestPrefs.targetDeviceName} • Hotspot OFF")
                 }
                 is HotspotController.HotspotResult.PermissionRequired -> {
+                    lastAutoDisableErrorAtMs = System.currentTimeMillis()
                     _liveStatus.value = _liveStatus.value.copy(
                         activeDebounceRemainingSec = null,
                         lastEventMessage = result.instructions,
                         stageTrace = result.stageTrace
                     )
+                    appendLog(
+                        title = "Setup Required",
+                        detail = result.instructions,
+                        isError = true
+                    )
                 }
                 is HotspotController.HotspotResult.RestrictedError -> {
+                    lastAutoDisableErrorAtMs = System.currentTimeMillis()
                     _liveStatus.value = _liveStatus.value.copy(
                         activeDebounceRemainingSec = null,
                         lastEventMessage = result.reason,
                         stageTrace = result.stageTrace
+                    )
+                    appendLog(
+                        title = "Hotspot Error",
+                        detail = result.reason,
+                        isError = true
                     )
                 }
             }
@@ -606,20 +714,34 @@ class BluetoothMonitorService : LifecycleService() {
                         handleTargetDeviceConnected(prefs)
                         delay(3_000L)
                         continue
+                    } else if (
+                        !actualBtConnected &&
+                        disconnectDebounceJob?.isActive != true &&
+                        (current.isTargetBluetoothConnected || (
+                            actualHotspotOn &&
+                                !manualInAppHotspotHold &&
+                                System.currentTimeMillis() - lastAutoDisableErrorAtMs > 60_000L
+                            ))
+                    ) {
+                        // Catches missed disconnect broadcasts, Bluetooth turned OFF, or out-of-range drops
+                        handleTargetDeviceDisconnected()
+                        delay(3_000L)
+                        continue
                     }
                 }
 
-                if (actualHotspotOn && !current.isTargetBluetoothConnected && !prefs.wasEnabledByAutomation) {
-                    _liveStatus.value = current.copy(
-                        isHotspotActive = true,
-                        manualOverrideProtected = true
-                    )
-                } else if (!actualHotspotOn && prefs.wasEnabledByAutomation) {
-                    preferencesRepository.setWasEnabledByAutomation(false)
-                    _liveStatus.value = current.copy(
-                        isHotspotActive = false,
-                        manualOverrideProtected = false
-                    )
+                if (!actualHotspotOn) {
+                    manualInAppHotspotHold = false
+                    lastAutoDisableErrorAtMs = 0L
+                    if (prefs.wasEnabledByAutomation) {
+                        preferencesRepository.setWasEnabledByAutomation(false)
+                    }
+                    if (current.isHotspotActive || current.manualOverrideProtected) {
+                        _liveStatus.value = current.copy(
+                            isHotspotActive = false,
+                            manualOverrideProtected = false
+                        )
+                    }
                 } else if (current.isHotspotActive != actualHotspotOn) {
                     _liveStatus.value = current.copy(isHotspotActive = actualHotspotOn)
                 }

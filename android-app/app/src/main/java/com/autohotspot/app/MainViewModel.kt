@@ -25,7 +25,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import rikka.shizuku.Shizuku
 
 data class PairedBluetoothDevice(
     val name: String,
@@ -35,7 +34,7 @@ data class PairedBluetoothDevice(
 enum class MissingRequirement {
     BLUETOOTH_CONNECT,
     POST_NOTIFICATIONS,
-    WRITE_SETTINGS,
+    HOTSPOT_ENGINE,
     BATTERY_OPTIMIZATION
 }
 
@@ -53,15 +52,14 @@ data class AutoHotspotUiState(
     val activeEngine: String = "Idle",
     val lastEventMessage: String = "Ready",
     val stageTrace: List<String> = emptyList(),
+    val logs: List<BluetoothMonitorService.HotspotLogItem> = emptyList(),
     val isXiaomiHyperOs: Boolean = SecurityValidator.isXiaomiHyperOsDevice(),
+    val isAndroid11OrNewer: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+    val hasWriteSettings: Boolean = false,
     val isBuiltInAdbPaired: Boolean = false,
     val isBuiltInDaemonActive: Boolean = false,
     val pairingState: WirelessPairingService.PairingUiState = WirelessPairingService.PairingUiState.Idle,
-    val isShizukuInstalled: Boolean = false,
-    val isShizukuRunning: Boolean = false,
-    val isShizukuAuthorized: Boolean = false,
-    val missingRequirements: List<MissingRequirement> = emptyList(),
-    val isSetupBannerDismissed: Boolean = false
+    val missingRequirements: List<MissingRequirement> = emptyList()
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -75,23 +73,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isTestingHotspot = MutableStateFlow(false)
     private val _isBuiltInDaemonActive = MutableStateFlow(false)
     private val _statusRefreshTick = MutableStateFlow(0)
-
-    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
-        _statusRefreshTick.value += 1
-        if (grantResult == PackageManager.PERMISSION_GRANTED) {
-            refreshPermissionsAndBondedDevices()
-        }
-    }
-
-    private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener {
-        _statusRefreshTick.value += 1
-        refreshPermissionsAndBondedDevices()
-    }
-
-    private val shizukuBinderDeadListener = Shizuku.OnBinderDeadListener {
-        _statusRefreshTick.value += 1
-        refreshPermissionsAndBondedDevices()
-    }
 
     private val bondStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -138,15 +119,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeEngine = serviceStatus.activeEngine,
             lastEventMessage = serviceStatus.lastEventMessage,
             stageTrace = serviceStatus.stageTrace,
+            logs = serviceStatus.logs,
             isXiaomiHyperOs = SecurityValidator.isXiaomiHyperOsDevice(),
+            isAndroid11OrNewer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+            hasWriteSettings = Settings.System.canWrite(appContext),
             isBuiltInAdbPaired = prefs.isBuiltInAdbPaired,
             isBuiltInDaemonActive = daemonActive,
             pairingState = pairingState,
-            isShizukuInstalled = hotspotController.isShizukuInstalled(),
-            isShizukuRunning = hotspotController.isShizukuRunning(),
-            isShizukuAuthorized = hotspotController.hasShizukuPermission(),
-            missingRequirements = missing,
-            isSetupBannerDismissed = prefs.setupBannerDismissed
+            missingRequirements = missing
         )
     }.stateIn(
         scope = viewModelScope,
@@ -155,11 +135,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
-        runCatching {
-            Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
-            Shizuku.addBinderReceivedListenerSticky(shizukuBinderReceivedListener)
-            Shizuku.addBinderDeadListener(shizukuBinderDeadListener)
-        }
         viewModelScope.launch {
             WirelessPairingService.state.collect { state ->
                 if (state is WirelessPairingService.PairingUiState.Success) {
@@ -188,11 +163,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         runCatching { appContext.unregisterReceiver(bondStateReceiver) }
-        runCatching {
-            Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
-            Shizuku.removeBinderReceivedListener(shizukuBinderReceivedListener)
-            Shizuku.removeBinderDeadListener(shizukuBinderDeadListener)
-        }
         super.onCleared()
     }
 
@@ -204,8 +174,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun refreshBuiltInDaemonStatus() {
         viewModelScope.launch {
-            val alive = withContext(Dispatchers.IO) {
-                BuiltInAdbManager.isDaemonAliveBlocking(appContext)
+            val alive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                withContext(Dispatchers.IO) {
+                    BuiltInAdbManager.isDaemonAliveBlocking(appContext)
+                }
+            } else {
+                false
             }
             _isBuiltInDaemonActive.value = alive
             if (alive) {
@@ -238,9 +212,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val hasPrivilegedEngine = builtInActive || hotspotController.hasShizukuPermission()
-        if (!Settings.System.canWrite(appContext) && !hasPrivilegedEngine) {
-            missing.add(MissingRequirement.WRITE_SETTINGS)
+        val engineReady = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builtInActive
+        } else {
+            Settings.System.canWrite(appContext)
+        }
+        if (!engineReady) {
+            missing.add(MissingRequirement.HOTSPOT_ENGINE)
         }
 
         val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -293,11 +271,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         WirelessPairingService.cancelPairing(appContext)
     }
 
-    fun requestShizukuAuthorization() {
-        hotspotController.requestShizukuPermission()
-    }
-
-    fun testHotspotToggleNow() {
+    fun toggleHotspotNow() {
         if (_isTestingHotspot.value) return
         viewModelScope.launch {
             _isTestingHotspot.value = true
@@ -312,9 +286,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 if (result is HotspotController.HotspotResult.Success) {
-                    preferencesRepository.setWasEnabledByAutomation(result.enabled)
+                    val btConnectedNow = BluetoothMonitorService.liveStatus.value.isTargetBluetoothConnected
+                    if (result.enabled && !btConnectedNow) {
+                        BluetoothMonitorService.setManualInAppHotspotHold(true)
+                        preferencesRepository.setWasEnabledByAutomation(false)
+                    } else {
+                        BluetoothMonitorService.setManualInAppHotspotHold(false)
+                        preferencesRepository.setWasEnabledByAutomation(result.enabled)
+                    }
                 } else {
-                    preferencesRepository.setSetupBannerDismissed(false)
                     refreshBuiltInDaemonStatus()
                 }
 
@@ -328,13 +308,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun clearLogs() {
+        BluetoothMonitorService.clearLogs()
+    }
+
     fun setAutomationEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setAutomationEnabled(enabled)
             if (enabled) {
+                BluetoothMonitorService.setManualInAppHotspotHold(false)
                 BluetoothMonitorService.start(appContext)
+                BluetoothMonitorService.appendLog(
+                    title = "Auto-Hotspot Enabled",
+                    detail = "Background Bluetooth monitoring active",
+                    isError = false
+                )
             } else {
                 BluetoothMonitorService.stop(appContext)
+                BluetoothMonitorService.appendLog(
+                    title = "Auto-Hotspot Paused",
+                    detail = "Background Bluetooth monitoring stopped",
+                    isError = false
+                )
             }
         }
     }
@@ -347,6 +342,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (!saved) return@launch
 
+            BluetoothMonitorService.appendLog(
+                title = "Target Device Selected",
+                detail = "${device.name} (${device.address})",
+                isError = false
+            )
+
             val snapshot = preferencesRepository.getSnapshot()
             if (snapshot.isAutomationEnabled) {
                 val refreshIntent = Intent(appContext, BluetoothMonitorService::class.java).apply {
@@ -355,18 +356,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 ContextCompat.startForegroundService(appContext, refreshIntent)
             }
-        }
-    }
-
-    fun setDisconnectDebounceSeconds(seconds: Long) {
-        viewModelScope.launch {
-            preferencesRepository.setDisconnectDebounceSeconds(seconds)
-        }
-    }
-
-    fun dismissSetupBanner() {
-        viewModelScope.launch {
-            preferencesRepository.setSetupBannerDismissed(true)
         }
     }
 }
