@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Play Protect Safe Accessibility Configuration:
-    Scoped strictly to com.android.systemui (Android Quick Settings shade) with minimal flagDefault
-    so the service can NEVER inspect banking apps, keyboards, or third-party app windows.
+    Scoped strictly to com.android.systemui (Android Quick Settings / Control Center shade)
+    with flagRetrieveInteractiveWindows so TYPE_SYSTEM Quick Settings overlays are reliably
+    readable across Xiaomi HyperOS, Samsung One UI, Google Pixel, and Android 8–15.
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault"
+    android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews|flagReportViewIds|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
     android:description="@string/accessibility_service_description"
-    android:notificationTimeout="100"
+    android:notificationTimeout="80"
     android:packageNames="com.android.systemui" />

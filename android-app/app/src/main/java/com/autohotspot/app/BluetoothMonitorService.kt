@@ -82,6 +82,12 @@ class BluetoothMonitorService : LifecycleService() {
             manualInAppHotspotHold = hold
         }
 
+        fun isManualInAppHotspotHold(): Boolean = manualInAppHotspotHold
+
+        fun updateStatus(transform: LiveServiceStatus.() -> LiveServiceStatus) {
+            _liveStatus.value = _liveStatus.value.transform()
+        }
+
         private fun formatNowTime(): String {
             val cal = java.util.Calendar.getInstance()
             return String.format(

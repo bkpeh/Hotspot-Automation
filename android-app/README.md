@@ -1,37 +1,34 @@
-# AutoHotspot — Bluetooth-Triggered Mobile Hotspot for Android (Xiaomi HyperOS + Tesla Ready)
+# AutoHotspot — Universal Bluetooth-to-Hotspot Automation (Android 8.0–15)
 
-**AutoHotspot (v1.2)** is a native Android application written in **Kotlin 2.0** using **Jetpack Compose (Material 3)** that automatically turns your phone's **Mobile Hotspot ON** when a target Bluetooth device (such as your **Tesla** or car head unit) connects, and turns it **OFF** after a configurable **5-second debounce delay** when the device disconnects.
+**AutoHotspot (v3.1.0)** is a 100% offline, self-contained native Android app built with **Kotlin 2.0** and **Jetpack Compose (Material 3)** that automatically turns your phone's **Mobile Hotspot ON** when your selected Bluetooth device connects, and turns it **OFF** automatically when Bluetooth disconnects.
 
-- **Target SDK:** 35 (Android 15) · **Min SDK:** 29 (Android 10)
-- **Xiaomi 13 Ultra (HyperOS) + Tesla Ready:**
-  - **4-Stage Hotspot Engine:** Integrates **Shizuku (`UID 2000 TETHER_PRIVILEGED`)**, `TetheringManager` (3-arg & Xiaomi 4-arg reflection), Xiaomi `WifiManager.startSoftAp`, and `ConnectivityManager` (with non-null `Unsafe` callback allocation) so Xiaomi HyperOS 1 & 2 devices toggle the hotspot reliably without root.
-  - **Tesla Multi-Profile Detection:** Monitors `ACTION_ACL_CONNECTED`, `BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED`, and `BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED` so hotspot activation triggers immediately when your Tesla center screen wakes up—even if the Tesla BLE Phone Key was already connected nearby.
-- **OWASP Top 10 Hardened:** Implements broadcast anti-spoofing, strict EUI-48 MAC validation, compile-time command allowlists, logcat MAC redaction (`XX:XX:XX:XX:22:10`), disabled cloud backup extraction, and zero `INTERNET` permission (100% air-gapped).
-- **Explicit Status Color Codes:**
-  - **Connected / ON / Active:** Green (`#16A34A` / `Color(0xFF16A34A)`)
-  - **Disconnected / OFF / Paused:** Red (`#DC2626` / `Color(0xFFDC2626)`)
+- **Universal Compatibility:** `minSdk = 26` (Android 8.0 Oreo) through `targetSdk = 35` (Android 15) across Samsung, Google Pixel, Xiaomi (HyperOS/MIUI), OnePlus, Oppo, Vivo, Motorola, and Sony.
+- **Zero External App Dependencies & 100% Offline:** No Shizuku, no Wireless Debugging, no Wi-Fi required, and zero `android.permission.INTERNET`.
+- **Two Core Engines:**
+  1. **Trigger Engine (`BluetoothTriggerService`):** Android 14+ compliant `ForegroundService` (`foregroundServiceType="connectedDevice"`) registering a dynamic `BroadcastReceiver` for `ACTION_ACL_CONNECTED` and `ACTION_ACL_DISCONNECTED` with `SharedPreferences` + `DataStore` persistence and automatic disconnect shutoff.
+  2. **Accessibility Automation Engine (`HotspotAccessibilityService`):** Strict 5-state Finite State Machine (`IDLE -> EXPANDING_QS -> FINDING_TILE -> TOGGLING -> DISMISSING_QS -> IDLE`) with a 5-second global timeout, 3-second Quick Settings tile circuit breaker, lock-screen check, and multi-OEM tile matching (`hotspot`, `portable hotspot`, `mobile hotspot`, `wi-fi hotspot`, `tethering`).
 
 ---
 
-## Download & Install APK via GitHub Actions (No Android Studio Needed)
+## Installing the APK (Option A — Manual Play Protect Pause)
 
-This repository includes an automated GitHub Actions workflow (`.github/workflows/build-apk.yml`) that compiles an installable `app-debug.apk` in the cloud whenever you push code or trigger a build manually.
+Because AutoHotspot uses `HotspotAccessibilityService` to tap your Quick Settings Hotspot tile without needing root or Wireless Debugging, Google Play Protect's Enhanced Fraud Protection blocks sideloading APKs that declare `BIND_ACCESSIBILITY_SERVICE` from a browser or file manager.
 
-1. Push all files in this folder to a GitHub repository.
-2. Open the **Actions** tab on GitHub and select **Build Installable Android APK**.
-3. Wait ~2 minutes for the build to complete, scroll down to **Artifacts**, and download **AutoHotspot-APK**.
-4. Unzip `AutoHotspot-APK.zip` on your Xiaomi 13 Ultra or Android phone and tap **`app-debug.apk`** to install.
+**One-time install steps:**
+1. Open the **Google Play Store** app → tap your **Profile icon** → **Play Protect** → **Settings gear (⚙)** → temporarily turn **OFF** *Scan apps with Play Protect*.
+2. Tap **`AutoHotspot-debug.apk`** to install it on your phone. *(Alternatively, install from a computer via USB with `adb install AutoHotspot-debug.apk`, which skips the browser sideload block.)*
+3. Immediately return to **Play Protect** and turn **Scan apps with Play Protect** right back **ON**. AutoHotspot stays installed and working.
 
 ---
 
-## Quick Setup for Xiaomi 13 Ultra + Tesla
+## Quick 3-Click Setup Inside AutoHotspot
 
-1. **Pair Your Tesla:** In your Tesla touchscreen (`Controls → Bluetooth`), pair your Xiaomi 13 Ultra as a media/phone device. In AutoHotspot's **Target Bluetooth Device** sheet, select your main Tesla vehicle name (not the `S...C` BLE Phone Key).
-2. **Authorize Shizuku (Required on Xiaomi HyperOS):**
-   - Start the free **Shizuku** app on your Xiaomi 13 Ultra using *Wireless debugging* (no PC or root required).
-   - Open **AutoHotspot** and tap **Authorize Shizuku Now** on the setup banner.
-3. **Enable Xiaomi Autostart & Unrestricted Battery:**
-   - Tap **Xiaomi Autostart** on the banner and enable **Autostart** + **No battery restrictions** for AutoHotspot.
-4. **Test Immediately:** Tap **`Test Hotspot ON`** inside the **Live Status** card to confirm your Xiaomi 13 Ultra hotspot turns ON immediately.
+1. **Page 1 (Setup):**
+   - Tap **Enable** on **Bluetooth & Alerts Access**.
+   - Tap **Enable** on **Accessibility Hotspot Engine** and turn on **AutoHotspot**. *(On Android 13–15, if Android shows "Restricted setting", tap the **App Info →** link inside Setup, tap the top-right **⋮** menu, and select **Allow restricted settings**, then enable Accessibility.)*
+   - Tap **Enable** on **Background Reliability** (unrestricted battery).
+   - Make sure the **Hotspot** tile is placed on **Page 1** of your phone's Quick Settings shade.
+2. **Page 2 (Bluetooth):** Select your vehicle or Bluetooth device from the paired list.
+3. **Page 3 (Status & Logs):** Tap **Enable Hotspot** to verify toggling immediately, or tap **Self-Test** to run all 5 internal diagnostics.
 
-See [`SETUP_GUIDE.md`](./SETUP_GUIDE.md) for full details and the complete **OWASP Top 10 Security Posture** matrix.
+See [`SETUP_GUIDE.md`](./SETUP_GUIDE.md) for detailed troubleshooting and OEM tips.

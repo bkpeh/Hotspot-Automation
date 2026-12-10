@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -600,14 +601,39 @@ class HotspotAccessibilityService : AccessibilityService() {
             val allocatedNodes = mutableListOf<AccessibilityNodeInfo>()
 
             try {
-                val rootNode = rootInActiveWindow ?: return
-                allocatedNodes.add(rootNode)
+                val candidateRoots = mutableListOf<AccessibilityNodeInfo>()
 
-                if (rootNode.packageName?.toString().equals(packageName, ignoreCase = true)) {
-                    return
+                // Primary: active window root (if not AutoHotspot's own window)
+                rootInActiveWindow?.let { activeRoot ->
+                    allocatedNodes.add(activeRoot)
+                    if (!activeRoot.packageName?.toString().equals(packageName, ignoreCase = true)) {
+                        candidateRoots.add(activeRoot)
+                    }
                 }
 
-                val match = findHotspotTileNodeRecursive(rootNode, allocatedNodes) ?: return
+                // Fallback: interactive TYPE_SYSTEM windows (covers Xiaomi HyperOS Control Center,
+                // Samsung One UI Quick Panel, and Android 12–15 layered Quick Settings shades)
+                runCatching {
+                    windows.orEmpty().forEach { window ->
+                        if (window.type == AccessibilityWindowInfo.TYPE_SYSTEM) {
+                            window.root?.let { sysRoot ->
+                                allocatedNodes.add(sysRoot)
+                                if (!sysRoot.packageName?.toString().equals(packageName, ignoreCase = true)) {
+                                    candidateRoots.add(sysRoot)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (candidateRoots.isEmpty()) return
+
+                var match: Pair<AccessibilityNodeInfo, String>? = null
+                for (root in candidateRoots) {
+                    match = findHotspotTileNodeRecursive(root, allocatedNodes)
+                    if (match != null) break
+                }
+                if (match == null) return
 
                 mainHandler.removeCallbacks(circuitBreakerRunnable)
                 transitionTo(FsmState.TOGGLING)

@@ -1294,11 +1294,11 @@ export default function App() {
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#38BDF8]/25 pb-5">
             <div className="space-y-1">
               <h2 className="text-xl font-bold text-white">
-                Build &amp; Install AutoHotspot APK on Any Android Phone
+                Build &amp; Install AutoHotspot APK (v3.1.0)
               </h2>
               <p className="text-sm text-[#BAE6FD]">
-                Works on older Android 8.0–10 (`minSdk = 26`) and modern Android 11–15 across all
-                phone brands (Samsung, Google Pixel, Xiaomi, OnePlus, Oppo, Motorola, Sony).
+                Works on Android 8.0–15 (`minSdk = 26`) across all phone brands with zero external
+                apps, zero Wi-Fi/ADB dependency, and 100% offline execution.
               </p>
             </div>
             <button
@@ -1309,6 +1309,35 @@ export default function App() {
               <Download className="w-4 h-4" />
               <span>Download Ready-to-Build Project (.zip)</span>
             </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            <div className="rounded-2xl p-4 bg-[#023E73]/50 border border-[#38BDF8]/35 space-y-1.5">
+              <div className="font-bold text-[#7DD3FC]">1. Pause Play Protect Once</div>
+              <p className="text-[#BAE6FD] leading-relaxed">
+                Open <strong>Play Store → Profile → Play Protect → Gear (⚙)</strong> and
+                temporarily turn off <em>Scan apps with Play Protect</em> (or install via USB{' '}
+                <code className="font-mono text-white">adb install</code>).
+              </p>
+            </div>
+
+            <div className="rounded-2xl p-4 bg-[#023E73]/50 border border-[#38BDF8]/35 space-y-1.5">
+              <div className="font-bold text-[#7DD3FC]">2. Install &amp; Re-Enable Protect</div>
+              <p className="text-[#BAE6FD] leading-relaxed">
+                Install <code className="font-mono text-white">AutoHotspot-debug.apk</code>, then
+                turn Play Protect right back <strong>ON</strong>. AutoHotspot stays installed and
+                working.
+              </p>
+            </div>
+
+            <div className="rounded-2xl p-4 bg-[#023E73]/50 border border-[#38BDF8]/35 space-y-1.5">
+              <div className="font-bold text-[#7DD3FC]">3. Enable Accessibility &amp; QS Tile</div>
+              <p className="text-[#BAE6FD] leading-relaxed">
+                On Android 13–15 tap <strong>App Info → ⋮ → Allow restricted settings</strong>,
+                enable AutoHotspot in Accessibility, and keep the <strong>Hotspot</strong> tile on
+                Quick Settings Page 1.
+              </p>
+            </div>
           </div>
         </section>
       </main>
@@ -1327,8 +1356,7 @@ export default function App() {
               <div>
                 <h2 className="text-lg font-bold text-white">Install AutoHotspot on Your Phone</h2>
                 <p className="text-xs text-[#BAE6FD] mt-0.5">
-                  Download the complete Android project or add the preview companion to your home
-                  screen.
+                  Download the Android project ZIP and follow the 3-step install guide.
                 </p>
               </div>
               <button
@@ -1345,7 +1373,12 @@ export default function App() {
                   1. Native Android App (.APK Project ZIP)
                 </div>
                 <p className="text-xs text-[#BAE6FD] leading-relaxed">
-                  Push to GitHub to automatically compile <code className="font-mono">AutoHotspot-debug.apk</code> via GitHub Actions with persistent signing so you can update in-place without uninstalling.
+                  Push to GitHub to run JUnit self-tests and compile{' '}
+                  <code className="font-mono text-white">AutoHotspot-debug.apk</code>. Because the
+                  app uses <code className="font-mono text-white">HotspotAccessibilityService</code>
+                  , pause Play Protect once in Play Store settings during install (or use{' '}
+                  <code className="font-mono text-white">adb install</code>), then turn Play Protect
+                  right back ON.
                 </p>
                 <button
                   onClick={handleDownloadAndroidProjectZip}

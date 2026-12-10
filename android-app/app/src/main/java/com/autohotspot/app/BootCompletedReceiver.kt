@@ -25,7 +25,6 @@ class BootCompletedReceiver : BroadcastReceiver() {
 
                 if (prefs.isAutomationEnabled && prefs.targetDeviceAddress.isNotBlank()) {
                     BluetoothTriggerService.start(appCtx)
-                    BluetoothMonitorService.start(appCtx)
                 }
             } finally {
                 pendingResult.finish()

@@ -299,7 +299,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (enabled) {
                 BluetoothMonitorService.setManualInAppHotspotHold(false)
                 BluetoothTriggerService.start(appContext)
-                BluetoothMonitorService.start(appContext)
                 BluetoothMonitorService.appendLog(
                     title = "Auto-Hotspot Enabled",
                     detail = "BluetoothTriggerService listening for ACTION_ACL_CONNECTED / DISCONNECTED",
@@ -307,7 +306,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             } else {
                 BluetoothTriggerService.stop(appContext)
-                BluetoothMonitorService.stop(appContext)
                 BluetoothMonitorService.appendLog(
                     title = "Auto-Hotspot Paused",
                     detail = "Background Bluetooth trigger stopped",
@@ -333,12 +331,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val snapshot = preferencesRepository.getSnapshot()
             if (snapshot.isAutomationEnabled) {
-                BluetoothTriggerService.start(appContext)
-                val refreshIntent = Intent(appContext, BluetoothMonitorService::class.java).apply {
-                    action = BluetoothMonitorService.ACTION_REFRESH_TARGET
-                    setPackage(appContext.packageName)
-                }
-                ContextCompat.startForegroundService(appContext, refreshIntent)
+                BluetoothTriggerService.refreshTarget(appContext)
             }
         }
     }
