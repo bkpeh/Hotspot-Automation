@@ -283,6 +283,9 @@ fun AutoHotspotOceanApp(
                             uiState = uiState,
                             onToggleAutomation = onToggleAutomation,
                             onRequestPermissions = requestBluetoothAndNotificationPermissions,
+                            onOpenAccessibilitySettings = {
+                                HotspotAccessibilityService.openAccessibilitySettings(context)
+                            },
                             onStartEnginePairing = launchBuiltInEnginePairing,
                             onReconnectEngine = onReconnectBuiltInEngine,
                             onCancelPairing = onCancelWirelessPairing,
@@ -510,6 +513,7 @@ private fun SetupSectionPage(
     uiState: AutoHotspotUiState,
     onToggleAutomation: (Boolean) -> Unit,
     onRequestPermissions: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onStartEnginePairing: () -> Unit,
     onReconnectEngine: () -> Unit,
     onCancelPairing: () -> Unit,
@@ -596,62 +600,24 @@ private fun SetupSectionPage(
 
             OceanHairlineDivider()
 
-            // Item 2: Self-Contained Hotspot Engine (Android 11+ Built-In Engine OR Android 8-10 Modify System Settings)
-            if (uiState.isAndroid11OrNewer) {
-                val pairingBusy = uiState.pairingState is WirelessPairingService.PairingUiState.SearchingPairing ||
-                    uiState.pairingState is WirelessPairingService.PairingUiState.PairingPortFound ||
-                    uiState.pairingState is WirelessPairingService.PairingUiState.PairingInProgress ||
-                    uiState.pairingState is WirelessPairingService.PairingUiState.ConnectingDaemon
-
-                val engineSubtitle = when {
-                    uiState.isBuiltInDaemonActive ->
-                        "Built-In Engine Active • Works offline on 4G/5G"
-                    pairingBusy ->
-                        when (val s = uiState.pairingState) {
-                            is WirelessPairingService.PairingUiState.SearchingPairing -> s.message
-                            is WirelessPairingService.PairingUiState.PairingPortFound -> s.message
-                            is WirelessPairingService.PairingUiState.PairingInProgress -> s.message
-                            is WirelessPairingService.PairingUiState.ConnectingDaemon -> s.message
-                            else -> "Pairing in progress..."
-                        }
-                    uiState.isBuiltInAdbPaired ->
-                        "Paired • Tap 'Start' once with Wireless Debugging ON"
-                    else ->
-                        "One-time Wireless Debugging pairing (no external app needed)"
-                }
-
-                SetupStepRow(
-                    stepNumber = "2",
-                    title = "Built-In Hotspot Engine",
-                    subtitle = engineSubtitle,
-                    isDone = uiState.isBuiltInDaemonActive,
-                    actionLabel = when {
-                        pairingBusy -> "Cancel"
-                        uiState.isBuiltInAdbPaired -> "Start"
-                        else -> "Pair"
-                    },
-                    onAction = {
-                        when {
-                            pairingBusy -> onCancelPairing()
-                            uiState.isBuiltInAdbPaired -> onReconnectEngine()
-                            else -> onStartEnginePairing()
-                        }
-                    }
-                )
-            } else {
-                SetupStepRow(
-                    stepNumber = "2",
-                    title = "System Hotspot Permission",
-                    subtitle = if (engineReady) {
-                        "Modify System Settings granted"
-                    } else {
-                        "Required on Android ${Build.VERSION.RELEASE} to toggle Hotspot"
-                    },
-                    isDone = engineReady,
-                    actionLabel = "Enable",
-                    onAction = onOpenWriteSettings
-                )
+            // Item 2: HotspotAccessibilityService Quick Settings Tile FSM (Works on all phones with zero Wi-Fi/ADB dependency)
+            val engineSubtitle = when {
+                uiState.isAccessibilityEnabled ->
+                    "Quick Settings FSM Active • 5s timeout & 3s circuit breaker"
+                uiState.isBuiltInDaemonActive ->
+                    "Built-In Engine Active • Works offline on 4G/5G"
+                else ->
+                    "Enable AutoHotspot in Accessibility Settings (toggles Quick Settings tile)"
             }
+
+            SetupStepRow(
+                stepNumber = "2",
+                title = "Accessibility Hotspot Engine",
+                subtitle = engineSubtitle,
+                isDone = engineReady,
+                actionLabel = "Enable",
+                onAction = onOpenAccessibilitySettings
+            )
 
             OceanHairlineDivider()
 
@@ -1079,11 +1045,12 @@ private fun StatusAndLogsSectionPage(
             StatusRowItem(
                 label = "Control Engine",
                 value = when {
+                    uiState.isAccessibilityEnabled -> "Accessibility FSM (${uiState.fsmState.name})"
                     uiState.isBuiltInDaemonActive -> "Built-In Engine (Ready)"
                     uiState.hasWriteSettings -> "System Settings API"
                     else -> "Setup Needed"
                 },
-                highlight = uiState.isBuiltInDaemonActive || uiState.hasWriteSettings
+                highlight = uiState.isAccessibilityEnabled || uiState.isBuiltInDaemonActive || uiState.hasWriteSettings
             )
             OceanHairlineDivider()
             Text(

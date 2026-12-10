@@ -24,6 +24,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 val prefs = PreferencesRepository(appCtx).getSnapshot()
 
                 if (prefs.isAutomationEnabled && prefs.targetDeviceAddress.isNotBlank()) {
+                    BluetoothTriggerService.start(appCtx)
                     BluetoothMonitorService.start(appCtx)
                 }
 

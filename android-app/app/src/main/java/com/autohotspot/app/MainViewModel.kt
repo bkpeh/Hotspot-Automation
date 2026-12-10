@@ -56,6 +56,8 @@ data class AutoHotspotUiState(
     val isXiaomiHyperOs: Boolean = SecurityValidator.isXiaomiHyperOsDevice(),
     val isAndroid11OrNewer: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
     val hasWriteSettings: Boolean = false,
+    val isAccessibilityEnabled: Boolean = false,
+    val fsmState: HotspotAccessibilityService.FsmState = HotspotAccessibilityService.FsmState.IDLE,
     val isBuiltInAdbPaired: Boolean = false,
     val isBuiltInDaemonActive: Boolean = false,
     val pairingState: WirelessPairingService.PairingUiState = WirelessPairingService.PairingUiState.Idle,
@@ -104,6 +106,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         engineAuxFlow
     ) { prefs, serviceStatus, paired, missing, (isTesting, daemonActive, pairingState) ->
         val actualHotspotOn = hotspotController.isHotspotEnabled()
+        val accessibilityReady = HotspotAccessibilityService.isAccessibilityServiceEnabled(appContext)
 
         AutoHotspotUiState(
             isAutomationEnabled = prefs.isAutomationEnabled,
@@ -123,6 +126,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isXiaomiHyperOs = SecurityValidator.isXiaomiHyperOsDevice(),
             isAndroid11OrNewer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
             hasWriteSettings = Settings.System.canWrite(appContext),
+            isAccessibilityEnabled = accessibilityReady,
+            fsmState = HotspotAccessibilityService.fsmStateFlow.value,
             isBuiltInAdbPaired = prefs.isBuiltInAdbPaired,
             isBuiltInDaemonActive = daemonActive,
             pairingState = pairingState,
@@ -212,7 +217,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val engineReady = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val accessibilityReady = HotspotAccessibilityService.isAccessibilityServiceEnabled(appContext)
+        val engineReady = accessibilityReady || if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             builtInActive
         } else {
             Settings.System.canWrite(appContext)
@@ -317,17 +323,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             preferencesRepository.setAutomationEnabled(enabled)
             if (enabled) {
                 BluetoothMonitorService.setManualInAppHotspotHold(false)
+                BluetoothTriggerService.start(appContext)
                 BluetoothMonitorService.start(appContext)
                 BluetoothMonitorService.appendLog(
                     title = "Auto-Hotspot Enabled",
-                    detail = "Background Bluetooth monitoring active",
+                    detail = "BluetoothTriggerService listening for ACTION_ACL_CONNECTED / DISCONNECTED",
                     isError = false
                 )
             } else {
+                BluetoothTriggerService.stop(appContext)
                 BluetoothMonitorService.stop(appContext)
                 BluetoothMonitorService.appendLog(
                     title = "Auto-Hotspot Paused",
-                    detail = "Background Bluetooth monitoring stopped",
+                    detail = "Background Bluetooth trigger stopped",
                     isError = false
                 )
             }
@@ -350,6 +358,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val snapshot = preferencesRepository.getSnapshot()
             if (snapshot.isAutomationEnabled) {
+                BluetoothTriggerService.start(appContext)
                 val refreshIntent = Intent(appContext, BluetoothMonitorService::class.java).apply {
                     action = BluetoothMonitorService.ACTION_REFRESH_TARGET
                     setPackage(appContext.packageName)

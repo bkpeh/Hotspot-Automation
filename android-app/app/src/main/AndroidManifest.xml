@@ -22,7 +22,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
-    <!-- Bluetooth Permissions (Legacy API 29-30 + Modern API 31+) -->
+    <!-- Bluetooth Permissions (Legacy API 26-30 + Modern API 31+) -->
     <uses-permission
         android:name="android.permission.BLUETOOTH"
         android:maxSdkVersion="30" />
@@ -76,7 +76,30 @@
             </intent-filter>
         </activity>
 
-        <!-- Foreground Service protected by signature-level permission (OWASP A01) -->
+        <!-- 1. Trigger Engine: BluetoothTriggerService (Android 14+ connectedDevice ForegroundService) -->
+        <service
+            android:name=".BluetoothTriggerService"
+            android:enabled="true"
+            android:exported="false"
+            android:permission="com.autohotspot.app.permission.INTERNAL_CONTROL"
+            android:foregroundServiceType="connectedDevice" />
+
+        <!-- 2. Accessibility Automation Engine: HotspotAccessibilityService (5-State Quick Settings FSM) -->
+        <service
+            android:name=".HotspotAccessibilityService"
+            android:enabled="true"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/hotspot_accessibility_service" />
+        </service>
+
+        <!-- Foreground Monitor Service protected by signature-level permission (OWASP A01) -->
         <service
             android:name=".BluetoothMonitorService"
             android:enabled="true"

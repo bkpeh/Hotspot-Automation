@@ -24,6 +24,7 @@ import { ANDROID_PROJECT_FILES, ProjectSourceFile } from './data/androidProjectF
 import { usePWAInstall } from './hooks/usePWAInstall';
 
 type AppTab = 'setup' | 'bluetooth' | 'status';
+type FsmState = 'IDLE' | 'EXPANDING_QS' | 'FINDING_TILE' | 'TOGGLING' | 'DISMISSING_QS';
 
 interface PairedDevice {
   name: string;
@@ -68,6 +69,7 @@ export default function App() {
   const [isBluetoothConnected, setIsBluetoothConnected] = useState<boolean>(false);
   const [isHotspotOn, setIsHotspotOn] = useState<boolean>(false);
   const [debounceRemaining, setDebounceRemaining] = useState<number | null>(null);
+  const [fsmState, setFsmState] = useState<FsmState>('IDLE');
 
   // 3-Click Setup Checklist State (100% self-contained inside the app)
   const [setupItems, setSetupItems] = useState<SetupItemsState>({
@@ -81,21 +83,21 @@ export default function App() {
     {
       id: 'init-1',
       timestamp: '09:40:12',
-      title: 'Built-In Engine Ready',
-      detail: 'Self-contained hotspot engine active (works across Android 8.0–15)',
+      title: 'HotspotAccessibilityService Ready',
+      detail: '5-State Quick Settings FSM active (5s global timeout · 3s tile circuit breaker)',
       isError: false,
     },
     {
       id: 'init-2',
       timestamp: '09:40:05',
-      title: 'Target Device Loaded',
-      detail: 'Tesla Model Y / Model 3 (C4:98:5C:3A:11:40)',
+      title: 'BluetoothTriggerService Active',
+      detail: 'Listening for ACTION_ACL_CONNECTED / ACTION_ACL_DISCONNECTED (C4:98:5C:3A:11:40)',
       isError: false,
     },
   ]);
 
   // Code Explorer & ZIP Export State
-  const [selectedFileId, setSelectedFileId] = useState<string>('main-activity');
+  const [selectedFileId, setSelectedFileId] = useState<string>('hotspot-accessibility-service');
   const [copiedFileId, setCopiedFileId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isInstallModalOpen, setIsInstallModalOpen] = useState<boolean>(false);
@@ -138,13 +140,31 @@ export default function App() {
     return () => clearDebounce();
   }, []);
 
+  const runAccessibilityFsmAnimation = (targetOn: boolean, reasonPrefix: string) => {
+    setFsmState('EXPANDING_QS');
+    window.setTimeout(() => setFsmState('FINDING_TILE'), 180);
+    window.setTimeout(() => setFsmState('TOGGLING'), 380);
+    window.setTimeout(() => {
+      setIsHotspotOn(targetOn);
+      setFsmState('DISMISSING_QS');
+    }, 550);
+    window.setTimeout(() => {
+      setFsmState('IDLE');
+      appendLog(
+        targetOn ? 'Hotspot TARGET_ON Complete' : 'Hotspot TARGET_OFF Complete',
+        `${reasonPrefix} · FSM: IDLE → EXPANDING_QS → FINDING_TILE → TOGGLING → DISMISSING_QS → IDLE`,
+        false
+      );
+    }, 850);
+  };
+
   // Requirement #5: 1-tap button inside the app to Enable / Disable Hotspot directly
   const handleToggleHotspotNow = () => {
     clearDebounce();
     if (!setupItems.builtInEngine) {
       appendLog(
-        'Hotspot Error (Setup Needed)',
-        'Built-In Hotspot Engine is not enabled yet. Open Setup and tap Enable on Step 2.',
+        'Hotspot Error (Accessibility Engine Needed)',
+        'HotspotAccessibilityService is not enabled yet. Open Setup and tap Enable on Step 2.',
         true
       );
       setActiveTab('status');
@@ -152,13 +172,9 @@ export default function App() {
     }
 
     const nextState = !isHotspotOn;
-    setIsHotspotOn(nextState);
-    appendLog(
-      nextState ? 'Hotspot Enabled' : 'Hotspot Disabled',
-      nextState
-        ? 'Mobile Hotspot turned ON via Built-In Engine'
-        : 'Mobile Hotspot turned OFF via Built-In Engine',
-      false
+    runAccessibilityFsmAnimation(
+      nextState,
+      nextState ? 'Matched QS tile "Hotspot" → clicked ON' : 'Matched QS tile "Hotspot" → clicked OFF'
     );
   };
 
@@ -214,11 +230,9 @@ export default function App() {
       return;
     }
 
-    setIsHotspotOn(true);
-    appendLog(
-      `${targetDevice.name} Connected`,
-      'Bluetooth connected → Mobile Hotspot turned ON automatically',
-      false
+    runAccessibilityFsmAnimation(
+      true,
+      `ACTION_ACL_CONNECTED (${targetDevice.name}) → Quick Settings tile toggled ON`
     );
   };
 
@@ -227,7 +241,11 @@ export default function App() {
     setIsBluetoothConnected(false);
 
     if (!isAutomationEnabled || !isHotspotOn) {
-      appendLog(`${targetDevice.name} Disconnected`, 'Mobile Hotspot is already OFF', false);
+      appendLog(
+        `ACTION_ACL_DISCONNECTED (${targetDevice.name})`,
+        'Mobile Hotspot is already OFF (skipped click)',
+        false
+      );
       return;
     }
 
@@ -239,24 +257,27 @@ export default function App() {
         setDebounceRemaining(remaining);
       } else {
         clearDebounce();
-        setIsHotspotOn(false);
-        appendLog(
-          `${targetDevice.name} Disconnected`,
-          '5s disconnect debounce elapsed → Mobile Hotspot turned OFF',
-          false
+        runAccessibilityFsmAnimation(
+          false,
+          `ACTION_ACL_DISCONNECTED (${targetDevice.name}) → Quick Settings tile toggled OFF`
         );
       }
     }, 1000);
   };
 
   const simulateErrorLog = () => {
-    setSetupItems((prev) => ({ ...prev, builtInEngine: false }));
-    appendLog(
-      'Error 14: TETHER_PRIVILEGED',
-      'OS blocked unprivileged hotspot call. Tap Enable on Built-In Hotspot Engine in Setup.',
-      true
-    );
-    setActiveTab('status');
+    setFsmState('EXPANDING_QS');
+    window.setTimeout(() => setFsmState('FINDING_TILE'), 200);
+    window.setTimeout(() => setFsmState('DISMISSING_QS'), 600);
+    window.setTimeout(() => {
+      setFsmState('IDLE');
+      appendLog(
+        'Circuit Breaker (3s): Tile Not Found',
+        'Hotspot tile not found on first Quick Settings page within 3s. Dismissed shade via GLOBAL_ACTION_BACK and reset FSM to IDLE.',
+        true
+      );
+      setActiveTab('status');
+    }, 900);
   };
 
   const handleCopyCode = async (file: ProjectSourceFile) => {
@@ -612,10 +633,10 @@ export default function App() {
                             </div>
                             <div className="min-w-0 flex-1">
                               <div className="text-sm font-semibold text-white truncate">
-                                Built-In Hotspot Engine
+                                Accessibility Hotspot Engine
                               </div>
                               <div className="text-xs text-[#BAE6FD] truncate">
-                                No external app needed (Android 8–15)
+                                Quick Settings FSM (5s timeout · 3s breaker)
                               </div>
                             </div>
                           </div>
@@ -627,7 +648,10 @@ export default function App() {
                             ) : (
                               <button
                                 onClick={() =>
-                                  handleEnableSetupStep('builtInEngine', 'Built-In Hotspot Engine')
+                                  handleEnableSetupStep(
+                                    'builtInEngine',
+                                    'Accessibility Hotspot Engine'
+                                  )
                                 }
                                 className="w-full h-full text-xs font-semibold text-white border border-[#38BDF8] rounded-xl hover:bg-[#38BDF8]/20 cursor-pointer whitespace-nowrap"
                               >
@@ -821,10 +845,10 @@ export default function App() {
                         <div className="border-t border-[#38BDF8]/25" />
                         <div className="flex items-center justify-between gap-3 h-[20px]">
                           <span className="text-[#BAE6FD] whitespace-nowrap shrink-0">
-                            Built-In Engine
+                            Accessibility FSM
                           </span>
-                          <span className="font-semibold text-[#7DD3FC] whitespace-nowrap">
-                            {setupItems.builtInEngine ? 'Ready (In-App)' : 'Setup Needed'}
+                          <span className="font-mono font-semibold text-[#7DD3FC] whitespace-nowrap">
+                            {setupItems.builtInEngine ? fsmState : 'SETUP_NEEDED'}
                           </span>
                         </div>
                       </div>

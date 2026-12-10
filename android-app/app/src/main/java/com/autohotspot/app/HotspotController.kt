@@ -166,6 +166,9 @@ class HotspotController(private val context: Context) {
 
     fun hasWriteSettingsPermission(): Boolean = Settings.System.canWrite(context)
 
+    fun isAccessibilityEngineEnabled(): Boolean =
+        HotspotAccessibilityService.isAccessibilityServiceEnabled(context)
+
     fun isBuiltInDaemonActive(): Boolean = BuiltInAdbManager.isDaemonAliveBlocking(context)
 
     fun enableHotspot(forceUserTest: Boolean = false): HotspotResult {
@@ -188,6 +191,32 @@ class HotspotController(private val context: Context) {
                 isXiaomiHyperOs = SecurityValidator.isXiaomiHyperOsDevice(),
                 stageTrace = trace
             )
+        }
+
+        // =========================================================================================
+        // STAGE 0: Accessibility Quick Settings FSM Engine (`HotspotAccessibilityService`)
+        // Zero ADB / Zero Wi-Fi dependency across Android 8.0–15 and all OEMs
+        // =========================================================================================
+        val accessibilityConnected = HotspotAccessibilityService.isServiceConnected()
+        val accessibilityEnabled = isAccessibilityEngineEnabled()
+        if (accessibilityConnected) {
+            val fsmRes = HotspotAccessibilityService.executeToggleBlocking(
+                HotspotAccessibilityService.TargetHotspotState.TARGET_ON
+            )
+            if (fsmRes != null) {
+                trace.addAll(fsmRes.trace)
+                if (fsmRes.success && waitForHotspotState(targetEnabled = true, timeoutMs = 2_400L)) {
+                    lastToggleElapsedRealtimeMs = SystemClock.elapsedRealtime()
+                    return HotspotResult.Success(
+                        enabled = true,
+                        engineUsed = "HotspotAccessibilityService",
+                        message = fsmRes.message,
+                        stageTrace = trace
+                    )
+                }
+            }
+        } else {
+            trace.add("Stage 0 (HotspotAccessibilityService): ${if (accessibilityEnabled) "Waiting for service bind" else "Not enabled"}")
         }
 
         // =========================================================================================
@@ -239,12 +268,9 @@ class HotspotController(private val context: Context) {
             trace.add("Direct System API: WRITE_SETTINGS permission not granted")
         }
 
-        if (!hasWriteSettingsPermission() && !builtInActive) {
-            val instruction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                "Open the Setup tab and enable the Built-In Hotspot Engine (or Modify System Settings) to control Hotspot."
-            } else {
-                "Open the Setup tab and enable 'Modify System Settings' to control Hotspot on Android ${Build.VERSION.RELEASE}."
-            }
+        if (!accessibilityEnabled && !hasWriteSettingsPermission() && !builtInActive) {
+            val instruction =
+                "Open the Setup tab and enable 'Accessibility Hotspot Engine' (or Built-In Engine) to toggle Mobile Hotspot."
             return HotspotResult.PermissionRequired(
                 missingPermission = "Hotspot Control Setup",
                 instructions = instruction,
@@ -269,6 +295,25 @@ class HotspotController(private val context: Context) {
                 message = "Mobile Hotspot is already OFF.",
                 stageTrace = trace
             )
+        }
+
+        // Stage 0: Accessibility Quick Settings FSM Engine (`HotspotAccessibilityService`)
+        if (HotspotAccessibilityService.isServiceConnected()) {
+            val fsmRes = HotspotAccessibilityService.executeToggleBlocking(
+                HotspotAccessibilityService.TargetHotspotState.TARGET_OFF
+            )
+            if (fsmRes != null) {
+                trace.addAll(fsmRes.trace)
+                if (fsmRes.success && waitForHotspotState(targetEnabled = false, timeoutMs = 2_200L)) {
+                    lastToggleElapsedRealtimeMs = SystemClock.elapsedRealtime()
+                    return HotspotResult.Success(
+                        enabled = false,
+                        engineUsed = "HotspotAccessibilityService",
+                        message = fsmRes.message,
+                        stageTrace = trace
+                    )
+                }
+            }
         }
 
         // Stage 1: Built-In UID 2000 Engine

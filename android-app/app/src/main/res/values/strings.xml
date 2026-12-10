@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">AutoHotspot</string>
+    <string name="accessibility_service_description">Toggles the Mobile Hotspot Quick Settings tile automatically when your selected Bluetooth device connects or disconnects.</string>
 </resources>

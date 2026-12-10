@@ -20,6 +20,9 @@ import builtInAdbManagerRaw from '../../android-app/app/src/main/java/com/autoho
 import wirelessPairingServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/WirelessPairingService.kt?raw';
 import wirelessPairingReplyReceiverRaw from '../../android-app/app/src/main/java/com/autohotspot/app/WirelessPairingReplyReceiver.kt?raw';
 import hotspotControllerRaw from '../../android-app/app/src/main/java/com/autohotspot/app/HotspotController.kt?raw';
+import bluetoothTriggerServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BluetoothTriggerService.kt?raw';
+import hotspotAccessibilityServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/HotspotAccessibilityService.kt?raw';
+import accessibilityXmlRaw from '../../android-app/app/src/main/res/xml/hotspot_accessibility_service.xml?raw';
 import monitorServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BluetoothMonitorService.kt?raw';
 import bootReceiverRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BootCompletedReceiver.kt?raw';
 import mainViewModelRaw from '../../android-app/app/src/main/java/com/autohotspot/app/MainViewModel.kt?raw';
@@ -97,12 +100,32 @@ export interface ProjectSourceFile {
 
 export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
   {
+    id: 'hotspot-accessibility-service',
+    filename: 'HotspotAccessibilityService.kt',
+    relativePath: 'app/src/main/java/com/autohotspot/app/HotspotAccessibilityService.kt',
+    language: 'kotlin',
+    layer: '2. Accessibility Automation Engine (5-State FSM)',
+    summary: 'Strict 5-state FSM (IDLE -> EXPANDING_QS -> FINDING_TILE -> TOGGLING -> DISMISSING_QS -> IDLE) with 5s global timeout, 3s tile search circuit breaker, screen wake lock / lock-screen guard, OEM label substring matching, and node recycling.',
+    content: hotspotAccessibilityServiceRaw,
+    featuredInTabs: true,
+  },
+  {
+    id: 'bluetooth-trigger-service',
+    filename: 'BluetoothTriggerService.kt',
+    relativePath: 'app/src/main/java/com/autohotspot/app/BluetoothTriggerService.kt',
+    language: 'kotlin',
+    layer: '1. Trigger Engine (Android 14+ connectedDevice FGS)',
+    summary: 'ForegroundService (foregroundServiceType="connectedDevice") registering a dynamic BroadcastReceiver for ACTION_ACL_CONNECTED and ACTION_ACL_DISCONNECTED with SharedPreferences + DataStore persistence.',
+    content: bluetoothTriggerServiceRaw,
+    featuredInTabs: true,
+  },
+  {
     id: 'readme',
     filename: 'README.md',
     relativePath: 'README.md',
     language: 'markdown',
     layer: 'GitHub Repository README',
-    summary: 'Complete GitHub documentation covering Xiaomi 13 Ultra (HyperOS) + Tesla setup, OWASP Top 10 security posture, and cloud APK instructions.',
+    summary: 'Complete GitHub documentation covering BluetoothTriggerService, HotspotAccessibilityService 5-state FSM, and cloud APK instructions.',
     content: readmeRaw,
     featuredInTabs: true,
   },
@@ -255,6 +278,16 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     summary: 'Protected by android.permission.RECEIVE_BOOT_COMPLETED; restarts BluetoothMonitorService after device reboot if automation was enabled.',
     content: bootReceiverRaw,
     featuredInTabs: false,
+  },
+  {
+    id: 'accessibility-xml',
+    filename: 'hotspot_accessibility_service.xml',
+    relativePath: 'app/src/main/res/xml/hotspot_accessibility_service.xml',
+    language: 'xml',
+    layer: 'Accessibility Service Metadata',
+    summary: 'Configures typeWindowStateChanged | typeWindowContentChanged events and canRetrieveWindowContent for HotspotAccessibilityService.',
+    content: accessibilityXmlRaw,
+    featuredInTabs: true,
   },
   {
     id: 'data-extraction-xml',

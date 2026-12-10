@@ -1,6 +1,7 @@
 package com.autohotspot.app
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -9,6 +10,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -21,12 +23,16 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
 )
 
 /**
- * Immutable snapshot of user settings and live runtime state persisted via Jetpack DataStore.
+ * Immutable snapshot of user settings and live runtime state persisted via Jetpack DataStore
+ * and mirrored to SharedPreferences for instant access in [BluetoothTriggerService].
  */
 data class AutoHotspotPreferences(
     val isAutomationEnabled: Boolean = false,
     val targetDeviceName: String = "",
     val targetDeviceAddress: String = "",
+    val selectedDeviceAddresses: Set<String> = emptySet(),
+    val enableOnConnect: Boolean = true,
+    val disableOnDisconnect: Boolean = true,
     val disconnectDebounceSeconds: Long = 5L,
     val wasEnabledByAutomation: Boolean = false,
     val setupBannerDismissed: Boolean = false,
@@ -37,23 +43,41 @@ data class AutoHotspotPreferences(
 )
 
 /**
- * Repository managing persistent storage for target Bluetooth device selection,
- * automation master switch, disconnect debounce delay, manual override guard flag,
+ * Repository managing persistent storage for target Bluetooth device MAC addresses,
+ * automation master switch, connect/disconnect toggle preferences, disconnect debounce delay,
  * and built-in Wireless Debugging (UID 2000) pairing & local daemon session state.
  */
 class PreferencesRepository(private val context: Context) {
 
+    companion object {
+        const val SHARED_PREFS_NAME = "autohotspot_trigger_prefs"
+        const val PREF_AUTOMATION_ENABLED = "automation_enabled"
+        const val PREF_TARGET_DEVICE_NAME = "target_device_name"
+        const val PREF_TARGET_DEVICE_ADDRESS = "target_device_address"
+        const val PREF_SELECTED_MAC_SET = "selected_device_addresses"
+        const val PREF_ENABLE_ON_CONNECT = "enable_on_connect"
+        const val PREF_DISABLE_ON_DISCONNECT = "disable_on_disconnect"
+        const val PREF_DISCONNECT_DEBOUNCE_SEC = "disconnect_debounce_seconds"
+    }
+
     private object Keys {
-        val AUTOMATION_ENABLED = booleanPreferencesKey("automation_enabled")
-        val TARGET_DEVICE_NAME = stringPreferencesKey("target_device_name")
-        val TARGET_DEVICE_ADDRESS = stringPreferencesKey("target_device_address")
-        val DISCONNECT_DEBOUNCE_SECONDS = longPreferencesKey("disconnect_debounce_seconds")
+        val AUTOMATION_ENABLED = booleanPreferencesKey(PREF_AUTOMATION_ENABLED)
+        val TARGET_DEVICE_NAME = stringPreferencesKey(PREF_TARGET_DEVICE_NAME)
+        val TARGET_DEVICE_ADDRESS = stringPreferencesKey(PREF_TARGET_DEVICE_ADDRESS)
+        val SELECTED_DEVICE_ADDRESSES = stringSetPreferencesKey(PREF_SELECTED_MAC_SET)
+        val ENABLE_ON_CONNECT = booleanPreferencesKey(PREF_ENABLE_ON_CONNECT)
+        val DISABLE_ON_DISCONNECT = booleanPreferencesKey(PREF_DISABLE_ON_DISCONNECT)
+        val DISCONNECT_DEBOUNCE_SECONDS = longPreferencesKey(PREF_DISCONNECT_DEBOUNCE_SEC)
         val WAS_ENABLED_BY_AUTOMATION = booleanPreferencesKey("was_enabled_by_automation")
         val SETUP_BANNER_DISMISSED = booleanPreferencesKey("setup_banner_dismissed")
         val BUILTIN_ADB_PAIRED = booleanPreferencesKey("builtin_adb_paired")
         val DAEMON_SOCKET_NAME = stringPreferencesKey("daemon_socket_name")
         val DAEMON_SESSION_TOKEN = stringPreferencesKey("daemon_session_token")
         val DAEMON_BOOT_COUNT = intPreferencesKey("daemon_boot_count")
+    }
+
+    private val sharedPrefs: SharedPreferences by lazy {
+        context.applicationContext.getSharedPreferences(SHARED_PREFS_NAME, Context.MODE_PRIVATE)
     }
 
     val preferencesFlow: Flow<AutoHotspotPreferences> = context.dataStore.data
@@ -71,6 +95,15 @@ class PreferencesRepository(private val context: Context) {
             } else {
                 ""
             }
+            val rawSet = prefs[Keys.SELECTED_DEVICE_ADDRESSES].orEmpty()
+            val validMacSet = buildSet {
+                if (validAddress.isNotBlank()) add(validAddress)
+                rawSet.forEach { mac ->
+                    if (SecurityValidator.isValidMacAddress(mac)) {
+                        add(mac.trim().uppercase())
+                    }
+                }
+            }
             val rawName = prefs[Keys.TARGET_DEVICE_NAME].orEmpty()
             val sanitizedName = if (rawName.isNotBlank()) {
                 SecurityValidator.sanitizeDeviceName(rawName)
@@ -84,6 +117,9 @@ class PreferencesRepository(private val context: Context) {
                 isAutomationEnabled = prefs[Keys.AUTOMATION_ENABLED] ?: false,
                 targetDeviceName = sanitizedName,
                 targetDeviceAddress = validAddress,
+                selectedDeviceAddresses = validMacSet,
+                enableOnConnect = prefs[Keys.ENABLE_ON_CONNECT] ?: true,
+                disableOnDisconnect = prefs[Keys.DISABLE_ON_DISCONNECT] ?: true,
                 disconnectDebounceSeconds = (prefs[Keys.DISCONNECT_DEBOUNCE_SECONDS] ?: 5L).coerceIn(1L, 60L),
                 wasEnabledByAutomation = prefs[Keys.WAS_ENABLED_BY_AUTOMATION] ?: false,
                 setupBannerDismissed = prefs[Keys.SETUP_BANNER_DISMISSED] ?: false,
@@ -96,7 +132,35 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun getSnapshot(): AutoHotspotPreferences = preferencesFlow.first()
 
+    /**
+     * Synchronous SharedPreferences snapshot used by [BluetoothTriggerService] on immediate
+     * broadcast delivery before coroutine launch.
+     */
+    fun getSharedPrefsSnapshot(): AutoHotspotPreferences {
+        val rawAddr = sharedPrefs.getString(PREF_TARGET_DEVICE_ADDRESS, "").orEmpty()
+        val validAddr = if (SecurityValidator.isValidMacAddress(rawAddr)) rawAddr.trim().uppercase() else ""
+        val rawSet = sharedPrefs.getStringSet(PREF_SELECTED_MAC_SET, emptySet()).orEmpty()
+        val validSet = buildSet {
+            if (validAddr.isNotBlank()) add(validAddr)
+            rawSet.forEach { mac ->
+                if (SecurityValidator.isValidMacAddress(mac)) add(mac.trim().uppercase())
+            }
+        }
+        return AutoHotspotPreferences(
+            isAutomationEnabled = sharedPrefs.getBoolean(PREF_AUTOMATION_ENABLED, false),
+            targetDeviceName = SecurityValidator.sanitizeDeviceName(
+                sharedPrefs.getString(PREF_TARGET_DEVICE_NAME, "")
+            ),
+            targetDeviceAddress = validAddr,
+            selectedDeviceAddresses = validSet,
+            enableOnConnect = sharedPrefs.getBoolean(PREF_ENABLE_ON_CONNECT, true),
+            disableOnDisconnect = sharedPrefs.getBoolean(PREF_DISABLE_ON_DISCONNECT, true),
+            disconnectDebounceSeconds = sharedPrefs.getLong(PREF_DISCONNECT_DEBOUNCE_SEC, 5L).coerceIn(1L, 60L)
+        )
+    }
+
     suspend fun setAutomationEnabled(enabled: Boolean) {
+        sharedPrefs.edit().putBoolean(PREF_AUTOMATION_ENABLED, enabled).apply()
         context.dataStore.edit { prefs ->
             prefs[Keys.AUTOMATION_ENABLED] = enabled
         }
@@ -109,16 +173,37 @@ class PreferencesRepository(private val context: Context) {
         val cleanName = SecurityValidator.sanitizeDeviceName(name)
         val cleanMac = macAddress.trim().uppercase()
 
+        sharedPrefs.edit()
+            .putString(PREF_TARGET_DEVICE_NAME, cleanName)
+            .putString(PREF_TARGET_DEVICE_ADDRESS, cleanMac)
+            .putStringSet(PREF_SELECTED_MAC_SET, setOf(cleanMac))
+            .apply()
+
         context.dataStore.edit { prefs ->
             prefs[Keys.TARGET_DEVICE_NAME] = cleanName
             prefs[Keys.TARGET_DEVICE_ADDRESS] = cleanMac
+            prefs[Keys.SELECTED_DEVICE_ADDRESSES] = setOf(cleanMac)
         }
         return true
     }
 
-    suspend fun setDisconnectDebounceSeconds(seconds: Long) {
+    suspend fun setTogglePreferences(enableOnConnect: Boolean, disableOnDisconnect: Boolean) {
+        sharedPrefs.edit()
+            .putBoolean(PREF_ENABLE_ON_CONNECT, enableOnConnect)
+            .putBoolean(PREF_DISABLE_ON_DISCONNECT, disableOnDisconnect)
+            .apply()
+
         context.dataStore.edit { prefs ->
-            prefs[Keys.DISCONNECT_DEBOUNCE_SECONDS] = seconds.coerceIn(1L, 60L)
+            prefs[Keys.ENABLE_ON_CONNECT] = enableOnConnect
+            prefs[Keys.DISABLE_ON_DISCONNECT] = disableOnDisconnect
+        }
+    }
+
+    suspend fun setDisconnectDebounceSeconds(seconds: Long) {
+        val coerced = seconds.coerceIn(1L, 60L)
+        sharedPrefs.edit().putLong(PREF_DISCONNECT_DEBOUNCE_SEC, coerced).apply()
+        context.dataStore.edit { prefs ->
+            prefs[Keys.DISCONNECT_DEBOUNCE_SECONDS] = coerced
         }
     }
 
