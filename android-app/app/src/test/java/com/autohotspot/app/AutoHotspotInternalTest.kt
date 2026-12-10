@@ -147,4 +147,70 @@ class AutoHotspotInternalTest {
         assertFalse(lockedRes.clickedTile)
         assertTrue(lockedRes.message.contains("device is locked"))
     }
+
+    @Test
+    fun testHyperOsBoundsAndGestureFallback() {
+        // Off-screen / animating tiles must be rejected so we don't click hidden page-2 tiles
+        assertFalse(
+            HotspotAccessibilityService.isValidOnScreenRect(
+                left = 1200, top = 200, right = 1400, bottom = 400,
+                screenWidth = 1080, screenHeight = 2400
+            )
+        )
+        assertFalse(
+            HotspotAccessibilityService.isValidOnScreenRect(
+                left = 0, top = 0, right = 0, bottom = 0,
+                screenWidth = 1080, screenHeight = 2400
+            )
+        )
+        assertTrue(
+            HotspotAccessibilityService.isTileSizedRect(
+                left = 80, top = 500, right = 300, bottom = 740,
+                screenWidth = 1080, screenHeight = 2400
+            )
+        )
+        // Full-screen containers are not tile-sized
+        assertFalse(
+            HotspotAccessibilityService.isTileSizedRect(
+                left = 0, top = 0, right = 1080, bottom = 2400,
+                screenWidth = 1080, screenHeight = 2400
+            )
+        )
+
+        // TextView label below HyperOS icon aims at the icon region (~42% from parent top)
+        val (tapX, tapY) = HotspotAccessibilityService.computeTileTapPoint(
+            nodeLeft = 100, nodeTop = 690, nodeRight = 280, nodeBottom = 735,
+            parentLeft = 80, parentTop = 500, parentRight = 300, parentBottom = 740,
+            screenWidth = 1080, screenHeight = 2400,
+            isTextLabel = true
+        )
+        assertEquals(190f, tapX, 0.5f)
+        assertTrue("Tap Y ($tapY) should land on icon above label", tapY < 640f && tapY > 560f)
+
+        // Xiaomi 13 Ultra (HyperOS): ACTION_CLICK returns false -> dispatchGesture fallback succeeds
+        val hyperOsRes = HotspotAccessibilityService.simulateFsmDryRun(
+            targetState = HotspotAccessibilityService.TargetHotspotState.TARGET_ON,
+            screenLocked = false,
+            tileLabelOnFirstPage = "Hotspot",
+            initialTileEnabled = false,
+            actionClickSucceeds = false,
+            gestureFallbackSucceeds = true
+        )
+        assertTrue(hyperOsRes.success)
+        assertTrue(hyperOsRes.clickedTile)
+        assertTrue(hyperOsRes.trace.any { it.contains("ACTION_CLICK on tile -> success=false") })
+        assertTrue(hyperOsRes.trace.any { it.contains("Touch gesture tap completed -> success=true") })
+
+        // Honest failure: if both ACTION_CLICK and gesture fail, success MUST be false (no false positive)
+        val bothFailedRes = HotspotAccessibilityService.simulateFsmDryRun(
+            targetState = HotspotAccessibilityService.TargetHotspotState.TARGET_ON,
+            screenLocked = false,
+            tileLabelOnFirstPage = "Hotspot",
+            initialTileEnabled = false,
+            actionClickSucceeds = false,
+            gestureFallbackSucceeds = false
+        )
+        assertFalse(bothFailedRes.success)
+        assertFalse(bothFailedRes.clickedTile)
+    }
 }

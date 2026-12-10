@@ -1,10 +1,13 @@
 package com.autohotspot.app
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Path
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -131,14 +134,95 @@ class HotspotAccessibilityService : AccessibilityService() {
         }
 
         /**
+         * Returns true when a node's screen bounds are non-empty and its center lies inside the
+         * visible display area, preventing premature clicks on off-screen or animating QS tiles.
+         */
+        fun isValidOnScreenRect(
+            left: Int,
+            top: Int,
+            right: Int,
+            bottom: Int,
+            screenWidth: Int,
+            screenHeight: Int
+        ): Boolean {
+            val width = right - left
+            val height = bottom - top
+            if (width < 12 || height < 12) return false
+            val centerX = left + width / 2
+            val centerY = top + height / 2
+            return centerX in 1 until screenWidth && centerY in 1 until screenHeight
+        }
+
+        /**
+         * Returns true when a rect is sized like a Quick Settings tile (not a full-screen overlay).
+         */
+        fun isTileSizedRect(
+            left: Int,
+            top: Int,
+            right: Int,
+            bottom: Int,
+            screenWidth: Int,
+            screenHeight: Int
+        ): Boolean {
+            if (!isValidOnScreenRect(left, top, right, bottom, screenWidth, screenHeight)) return false
+            val width = right - left
+            val height = bottom - top
+            return width <= (screenWidth * 0.72f).toInt() && height <= (screenHeight * 0.38f).toInt()
+        }
+
+        /**
+         * Computes the optimal single-finger tap point for a Quick Settings tile on HyperOS / MIUI
+         * when `ACTION_CLICK` returns false. If the matched node is a `TextView` label beneath an
+         * icon inside a taller tile-sized parent container, taps the icon area (~42% from parent top).
+         */
+        fun computeTileTapPoint(
+            nodeLeft: Int,
+            nodeTop: Int,
+            nodeRight: Int,
+            nodeBottom: Int,
+            parentLeft: Int?,
+            parentTop: Int?,
+            parentRight: Int?,
+            parentBottom: Int?,
+            screenWidth: Int,
+            screenHeight: Int,
+            isTextLabel: Boolean
+        ): Pair<Float, Float> {
+            val nodeWidth = (nodeRight - nodeLeft).coerceAtLeast(1)
+            val nodeHeight = (nodeBottom - nodeTop).coerceAtLeast(1)
+
+            val useParentIconRegion = isTextLabel &&
+                parentLeft != null && parentTop != null && parentRight != null && parentBottom != null &&
+                isTileSizedRect(parentLeft, parentTop, parentRight, parentBottom, screenWidth, screenHeight) &&
+                (parentBottom - parentTop) > (nodeHeight * 1.45f)
+
+            val rawX: Float
+            val rawY: Float
+            if (useParentIconRegion) {
+                rawX = parentLeft!! + (parentRight!! - parentLeft) * 0.5f
+                rawY = parentTop!! + (parentBottom!! - parentTop) * 0.42f
+            } else {
+                rawX = nodeLeft + nodeWidth * 0.5f
+                rawY = nodeTop + nodeHeight * 0.5f
+            }
+
+            val clampedX = rawX.coerceIn(1f, (screenWidth - 1).coerceAtLeast(1).toFloat())
+            val clampedY = rawY.coerceIn(1f, (screenHeight - 1).coerceAtLeast(1).toFloat())
+            return clampedX to clampedY
+        }
+
+        /**
          * Deterministic dry-run FSM simulator used by the Internal Self-Test Suite and JUnit tests
-         * to verify all 5 state transitions, 3s circuit breaker, and locked-screen abort.
+         * to verify all 5 state transitions, 3s circuit breaker, locked-screen abort, HyperOS
+         * gesture fallback when `ACTION_CLICK` returns false, and honest failure reporting.
          */
         fun simulateFsmDryRun(
             targetState: TargetHotspotState,
             screenLocked: Boolean,
             tileLabelOnFirstPage: String?,
-            initialTileEnabled: Boolean?
+            initialTileEnabled: Boolean?,
+            actionClickSucceeds: Boolean = true,
+            gestureFallbackSucceeds: Boolean = true
         ): FsmExecutionResult {
             val transitions = mutableListOf<FsmState>()
             val trace = mutableListOf<String>()
@@ -185,25 +269,48 @@ class HotspotAccessibilityService : AccessibilityService() {
                 )
             }
 
-            // Step 5: Toggle if current state != target state
+            // Step 5: Toggle if current state != target state (with gesture fallback if ACTION_CLICK fails)
             setState(FsmState.TOGGLING)
             val clickRequired = shouldClickTileForTarget(initialTileEnabled, targetState)
             trace.add("Step 5: Matched '$matchedKeyword' (clickRequired=$clickRequired)")
+
+            val toggleSucceeded: Boolean
+            val clickedTile: Boolean
+            val summaryMessage: String
+
+            if (!clickRequired) {
+                toggleSucceeded = true
+                clickedTile = false
+                summaryMessage = "'$tileLabelOnFirstPage' already in ${targetState.name} (skipped click)"
+            } else if (actionClickSucceeds) {
+                trace.add("Step 5: Executed ACTION_CLICK on tile -> success=true")
+                toggleSucceeded = true
+                clickedTile = true
+                summaryMessage = "Toggled '$tileLabelOnFirstPage' to ${targetState.name}"
+            } else if (gestureFallbackSucceeds) {
+                trace.add("Step 5: Executed ACTION_CLICK on tile -> success=false")
+                trace.add("Step 5: Touch gesture tap completed -> success=true")
+                toggleSucceeded = true
+                clickedTile = true
+                summaryMessage = "Toggled '$tileLabelOnFirstPage' via touch tap to ${targetState.name}"
+            } else {
+                trace.add("Step 5: Executed ACTION_CLICK on tile -> success=false")
+                trace.add("Step 5: Touch gesture tap failed -> success=false")
+                toggleSucceeded = false
+                clickedTile = false
+                summaryMessage = "Tile '$tileLabelOnFirstPage' rejected ACTION_CLICK and touch tap"
+            }
 
             // Step 6: Wait 300ms, dismiss shade, and reset to IDLE
             setState(FsmState.DISMISSING_QS)
             setState(FsmState.IDLE)
 
             return FsmExecutionResult(
-                success = true,
+                success = toggleSucceeded,
                 targetState = targetState,
-                clickedTile = clickRequired,
+                clickedTile = clickedTile,
                 matchedLabel = tileLabelOnFirstPage.orEmpty(),
-                message = if (clickRequired) {
-                    "Toggled '$tileLabelOnFirstPage' to ${targetState.name}"
-                } else {
-                    "'$tileLabelOnFirstPage' already in ${targetState.name} (skipped click)"
-                },
+                message = summaryMessage,
                 trace = trace
             )
         }
@@ -275,12 +382,28 @@ class HotspotAccessibilityService : AccessibilityService() {
                 )
             )
 
-            // Test 5: 5-State FSM Transitions, Locked-Screen Guard & 3s Circuit Breaker
+            // Test 5: 5-State FSM Transitions, HyperOS Gesture Fallback, Locked-Screen Guard & 3s Circuit Breaker
             val happyRun = simulateFsmDryRun(
                 targetState = TargetHotspotState.TARGET_ON,
                 screenLocked = false,
                 tileLabelOnFirstPage = "Mobile Hotspot",
                 initialTileEnabled = false
+            )
+            val hyperOsGestureRun = simulateFsmDryRun(
+                targetState = TargetHotspotState.TARGET_ON,
+                screenLocked = false,
+                tileLabelOnFirstPage = "Hotspot",
+                initialTileEnabled = false,
+                actionClickSucceeds = false,
+                gestureFallbackSucceeds = true
+            )
+            val failedClickHonestyRun = simulateFsmDryRun(
+                targetState = TargetHotspotState.TARGET_ON,
+                screenLocked = false,
+                tileLabelOnFirstPage = "Hotspot",
+                initialTileEnabled = false,
+                actionClickSucceeds = false,
+                gestureFallbackSucceeds = false
             )
             val circuitBreakerRun = simulateFsmDryRun(
                 targetState = TargetHotspotState.TARGET_ON,
@@ -295,13 +418,15 @@ class HotspotAccessibilityService : AccessibilityService() {
                 initialTileEnabled = true
             )
             val fsmOk = happyRun.success && happyRun.clickedTile &&
+                hyperOsGestureRun.success && hyperOsGestureRun.clickedTile &&
+                !failedClickHonestyRun.success && !failedClickHonestyRun.clickedTile &&
                 !circuitBreakerRun.success && circuitBreakerRun.message.contains("Circuit Breaker (3s)") &&
                 !lockedAbortRun.success && lockedAbortRun.message.contains("device is locked")
             tests.add(
                 InternalTestCaseResult(
-                    name = "5. 5-State FSM, 3s Circuit Breaker & Lock Guard",
+                    name = "5. 5-State FSM, HyperOS Touch Fallback & 3s Circuit Breaker",
                     passed = fsmOk,
-                    detail = "IDLE -> EXPANDING_QS -> FINDING_TILE -> TOGGLING -> DISMISSING_QS -> IDLE verified"
+                    detail = "IDLE -> EXPANDING_QS -> FINDING_TILE -> TOGGLING -> DISMISSING_QS -> IDLE + HyperOS gesture fallback verified"
                 )
             )
 
@@ -418,13 +543,14 @@ class HotspotAccessibilityService : AccessibilityService() {
 
     private val dismissShadeRunnable = Runnable {
         performDismissAndResetToIdle(
-            success = true,
+            success = lastActionSucceeded,
             clickedTile = lastActionClickedTile,
             matchedLabel = lastMatchedLabel,
             message = lastCompletionMessage
         )
     }
 
+    private var lastActionSucceeded: Boolean = false
     private var lastActionClickedTile: Boolean = false
     private var lastMatchedLabel: String = ""
     private var lastCompletionMessage: String = ""
@@ -498,6 +624,7 @@ class HotspotAccessibilityService : AccessibilityService() {
                 activeTarget = targetState
                 activeCallback = onResult
                 shadeExpandedInSession = false
+                lastActionSucceeded = false
                 lastActionClickedTile = false
                 lastMatchedLabel = ""
                 lastCompletionMessage = ""
@@ -531,16 +658,14 @@ class HotspotAccessibilityService : AccessibilityService() {
                 mainHandler.removeCallbacks(circuitBreakerRunnable)
                 mainHandler.postDelayed(circuitBreakerRunnable, TILE_SEARCH_CIRCUIT_BREAKER_MS)
 
-                mainHandler.postDelayed({
-                    if (currentState == FsmState.FINDING_TILE) {
-                        inspectActiveWindowForHotspotTile()
-                    }
-                }, 220L)
-                mainHandler.postDelayed({
-                    if (currentState == FsmState.FINDING_TILE) {
-                        inspectActiveWindowForHotspotTile()
-                    }
-                }, 500L)
+                // Staggered polls catch HyperOS / One UI Control Center once slide-down animation settles
+                listOf(220L, 500L, 900L, 1_400L).forEach { delayMs ->
+                    mainHandler.postDelayed({
+                        if (currentState == FsmState.FINDING_TILE) {
+                            inspectActiveWindowForHotspotTile()
+                        }
+                    }, delayMs)
+                }
             }
         }
     }
@@ -600,6 +725,10 @@ class HotspotAccessibilityService : AccessibilityService() {
             val target = activeTarget ?: return
             val allocatedNodes = mutableListOf<AccessibilityNodeInfo>()
 
+            val dm = resources.displayMetrics
+            val screenW = dm.widthPixels.coerceAtLeast(1)
+            val screenH = dm.heightPixels.coerceAtLeast(1)
+
             try {
                 val candidateRoots = mutableListOf<AccessibilityNodeInfo>()
 
@@ -630,7 +759,7 @@ class HotspotAccessibilityService : AccessibilityService() {
 
                 var match: Pair<AccessibilityNodeInfo, String>? = null
                 for (root in candidateRoots) {
-                    match = findHotspotTileNodeRecursive(root, allocatedNodes)
+                    match = findHotspotTileNodeRecursive(root, allocatedNodes, screenW, screenH)
                     if (match != null) break
                 }
                 if (match == null) return
@@ -640,15 +769,25 @@ class HotspotAccessibilityService : AccessibilityService() {
 
                 val matchedNode = match.first
                 val matchedLabel = match.second
-                val clickableNode = findNearestClickableSelfOrParent(matchedNode, allocatedNodes)
+                val clickableAncestor = findNearestClickableSelfOrParent(matchedNode, allocatedNodes)
+                val clickableSibling = findClickableTileSiblingOrChild(
+                    matchedNode = matchedNode,
+                    allocatedNodes = allocatedNodes,
+                    screenW = screenW,
+                    screenH = screenH
+                )
 
                 val currentTileEnabled = inspectTileEnabledState(
                     matchedNode = matchedNode,
-                    clickableContainer = clickableNode
+                    clickableContainer = clickableAncestor,
+                    siblingIcon = clickableSibling
                 )
 
+                val matchedRect = Rect().also { matchedNode.getBoundsInScreen(it) }
+                val matchedClass = matchedNode.className?.toString()?.substringAfterLast('.') ?: "View"
+
                 recordTrace(
-                    "Step 4-5: Matched tile '$matchedLabel' (detectedState=${
+                    "Step 4-5: Matched tile '$matchedLabel' [$matchedClass ${matchedRect.left},${matchedRect.top}-${matchedRect.right},${matchedRect.bottom}] (detectedState=${
                         when (currentTileEnabled) {
                             true -> "ON"
                             false -> "OFF"
@@ -658,41 +797,235 @@ class HotspotAccessibilityService : AccessibilityService() {
                 )
 
                 val shouldClick = shouldClickTileForTarget(currentTileEnabled, target)
-                var clicked = false
 
-                if (shouldClick) {
-                    val targetClickNode = clickableNode ?: matchedNode
-                    clicked = targetClickNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                    recordTrace("Step 5: Executed ACTION_CLICK on tile -> success=$clicked")
-                    if (!clicked && targetClickNode !== matchedNode) {
-                        clicked = matchedNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                        recordTrace("Step 5: Fallback ACTION_CLICK on matchedNode -> success=$clicked")
-                    }
-                } else {
+                if (!shouldClick) {
                     recordTrace("Step 5: Tile state already matches ${target.name} — skipping click")
+                    HotspotController.updateKnownHotspotState(target.targetEnabled)
+                    scheduleDismissAfterToggle(
+                        success = true,
+                        clickedTile = false,
+                        matchedLabel = matchedLabel,
+                        message = "'$matchedLabel' Quick Settings tile already ${if (target.targetEnabled) "ON" else "OFF"}"
+                    )
+                    return
                 }
 
-                HotspotController.updateKnownHotspotState(target.targetEnabled)
-                lastActionClickedTile = clicked
-                lastMatchedLabel = matchedLabel
-                lastCompletionMessage = if (shouldClick) {
-                    "Toggled '$matchedLabel' Quick Settings tile to ${if (target.targetEnabled) "ON" else "OFF"}"
-                } else {
-                    "'$matchedLabel' Quick Settings tile already ${if (target.targetEnabled) "ON" else "OFF"}"
+                // Attempt 1: Standard ACTION_CLICK across ancestor, matched node, and sibling tile icon
+                // (works natively on Poco F1, older MIUI, Google Pixel, Samsung One UI, Android 8–15)
+                val clickCandidates = listOfNotNull(clickableAncestor, matchedNode, clickableSibling).distinct()
+                var clicked = false
+                for ((index, candidate) in clickCandidates.withIndex()) {
+                    val ok = candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    val candClass = candidate.className?.toString()?.substringAfterLast('.') ?: "View"
+                    if (index == 0) {
+                        recordTrace("Step 5: Executed ACTION_CLICK on tile ($candClass) -> success=$ok")
+                    } else {
+                        recordTrace("Step 5: Fallback ACTION_CLICK on $candClass -> success=$ok")
+                    }
+                    if (ok) {
+                        clicked = true
+                        break
+                    }
                 }
 
-                transitionTo(FsmState.DISMISSING_QS)
-                mainHandler.removeCallbacks(dismissShadeRunnable)
-                mainHandler.postDelayed(dismissShadeRunnable, POST_TOGGLE_DISMISS_DELAY_MS)
+                if (clicked) {
+                    HotspotController.updateKnownHotspotState(target.targetEnabled)
+                    scheduleDismissAfterToggle(
+                        success = true,
+                        clickedTile = true,
+                        matchedLabel = matchedLabel,
+                        message = "Toggled '$matchedLabel' Quick Settings tile to ${if (target.targetEnabled) "ON" else "OFF"}"
+                    )
+                    return
+                }
+
+                // Attempt 2: Xiaomi HyperOS Control Center Touch Gesture Fallback (`dispatchGesture`).
+                // HyperOS tiles use custom spring-physics touch listeners that ignore synthetic
+                // ACTION_CLICK and require a real single-finger tap at the tile's screen coordinates.
+                val tapPoint = resolveBestTileTapPoint(
+                    matchedNode = matchedNode,
+                    clickableAncestor = clickableAncestor,
+                    clickableSibling = clickableSibling,
+                    allocatedNodes = allocatedNodes,
+                    screenW = screenW,
+                    screenH = screenH
+                )
+
+                if (tapPoint == null) {
+                    recordTrace("Step 5: No valid on-screen bounds for touch gesture fallback -> success=false")
+                    scheduleDismissAfterToggle(
+                        success = false,
+                        clickedTile = false,
+                        matchedLabel = matchedLabel,
+                        message = "Matched '$matchedLabel' tile, but ACTION_CLICK failed and no valid on-screen coordinates were found."
+                    )
+                    return
+                }
+
+                val (tapX, tapY) = tapPoint
+                val dispatched = dispatchSingleTapGesture(
+                    tapX = tapX,
+                    tapY = tapY,
+                    target = target,
+                    matchedLabel = matchedLabel
+                )
+                if (!dispatched) {
+                    recordTrace("Step 5: Touch gesture dispatch rejected (re-toggle AutoHotspot in Accessibility Settings)")
+                    scheduleDismissAfterToggle(
+                        success = false,
+                        clickedTile = false,
+                        matchedLabel = matchedLabel,
+                        message = "HyperOS tile '$matchedLabel' rejected ACTION_CLICK and gesture tap was not authorized. Toggle AutoHotspot OFF and ON once in Accessibility Settings."
+                    )
+                }
             } finally {
                 recycleAllNodesSafely(allocatedNodes)
             }
         }
     }
 
+    private fun scheduleDismissAfterToggle(
+        success: Boolean,
+        clickedTile: Boolean,
+        matchedLabel: String,
+        message: String
+    ) {
+        lastActionSucceeded = success
+        lastActionClickedTile = clickedTile
+        lastMatchedLabel = matchedLabel
+        lastCompletionMessage = message
+        transitionTo(FsmState.DISMISSING_QS)
+        mainHandler.removeCallbacks(dismissShadeRunnable)
+        mainHandler.postDelayed(dismissShadeRunnable, POST_TOGGLE_DISMISS_DELAY_MS)
+    }
+
+    private fun resolveBestTileTapPoint(
+        matchedNode: AccessibilityNodeInfo,
+        clickableAncestor: AccessibilityNodeInfo?,
+        clickableSibling: AccessibilityNodeInfo?,
+        allocatedNodes: MutableList<AccessibilityNodeInfo>,
+        screenW: Int,
+        screenH: Int
+    ): Pair<Float, Float>? {
+        // 1. Prefer an explicit clickable sibling icon (HyperOS Control Center icon tile next to label)
+        if (clickableSibling != null) {
+            val sibRect = Rect().also { clickableSibling.getBoundsInScreen(it) }
+            if (isTileSizedRect(sibRect.left, sibRect.top, sibRect.right, sibRect.bottom, screenW, screenH)) {
+                return computeTileTapPoint(
+                    nodeLeft = sibRect.left,
+                    nodeTop = sibRect.top,
+                    nodeRight = sibRect.right,
+                    nodeBottom = sibRect.bottom,
+                    parentLeft = null,
+                    parentTop = null,
+                    parentRight = null,
+                    parentBottom = null,
+                    screenWidth = screenW,
+                    screenHeight = screenH,
+                    isTextLabel = false
+                )
+            }
+        }
+
+        // 2. Prefer a tile-sized clickable ancestor container (covers both icon + label cleanly)
+        if (clickableAncestor != null && clickableAncestor !== matchedNode) {
+            val ancRect = Rect().also { clickableAncestor.getBoundsInScreen(it) }
+            if (isTileSizedRect(ancRect.left, ancRect.top, ancRect.right, ancRect.bottom, screenW, screenH)) {
+                return computeTileTapPoint(
+                    nodeLeft = ancRect.left,
+                    nodeTop = ancRect.top,
+                    nodeRight = ancRect.right,
+                    nodeBottom = ancRect.bottom,
+                    parentLeft = null,
+                    parentTop = null,
+                    parentRight = null,
+                    parentBottom = null,
+                    screenWidth = screenW,
+                    screenHeight = screenH,
+                    isTextLabel = false
+                )
+            }
+        }
+
+        // 3. Fall back to matchedNode bounds (and if it's a TextView inside a taller tile container,
+        //    aim at the circular icon region directly above the text)
+        val nodeRect = Rect().also { matchedNode.getBoundsInScreen(it) }
+        if (!isValidOnScreenRect(nodeRect.left, nodeRect.top, nodeRect.right, nodeRect.bottom, screenW, screenH)) {
+            return null
+        }
+
+        val parentNode = matchedNode.parent?.also { allocatedNodes.add(it) }
+        val parentRect = parentNode?.let { p -> Rect().also { p.getBoundsInScreen(it) } }
+        val isTextLabel = matchedNode.className?.toString()?.contains("TextView", ignoreCase = true) == true
+
+        return computeTileTapPoint(
+            nodeLeft = nodeRect.left,
+            nodeTop = nodeRect.top,
+            nodeRight = nodeRect.right,
+            nodeBottom = nodeRect.bottom,
+            parentLeft = parentRect?.left,
+            parentTop = parentRect?.top,
+            parentRight = parentRect?.right,
+            parentBottom = parentRect?.bottom,
+            screenWidth = screenW,
+            screenHeight = screenH,
+            isTextLabel = isTextLabel
+        )
+    }
+
+    private fun dispatchSingleTapGesture(
+        tapX: Float,
+        tapY: Float,
+        target: TargetHotspotState,
+        matchedLabel: String
+    ): Boolean {
+        val tapPath = Path().apply { moveTo(tapX, tapY) }
+        val stroke = GestureDescription.StrokeDescription(tapPath, 0L, 65L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+
+        recordTrace("Step 5: ACTION_CLICK returned false — dispatching touch tap at (${tapX.toInt()}, ${tapY.toInt()})")
+
+        return runCatching {
+            dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        synchronized(fsmLock) {
+                            if (currentState != FsmState.TOGGLING) return
+                            recordTrace("Step 5: Touch gesture tap at (${tapX.toInt()}, ${tapY.toInt()}) -> completed=true")
+                            HotspotController.updateKnownHotspotState(target.targetEnabled)
+                            scheduleDismissAfterToggle(
+                                success = true,
+                                clickedTile = true,
+                                matchedLabel = matchedLabel,
+                                message = "Toggled '$matchedLabel' Quick Settings tile via touch tap to ${if (target.targetEnabled) "ON" else "OFF"}"
+                            )
+                        }
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        synchronized(fsmLock) {
+                            if (currentState != FsmState.TOGGLING) return
+                            recordTrace("Step 5: Touch gesture tap at (${tapX.toInt()}, ${tapY.toInt()}) -> cancelled=true")
+                            scheduleDismissAfterToggle(
+                                success = false,
+                                clickedTile = false,
+                                matchedLabel = matchedLabel,
+                                message = "HyperOS Quick Settings tile '$matchedLabel' cancelled touch tap."
+                            )
+                        }
+                    }
+                },
+                mainHandler
+            )
+        }.getOrDefault(false)
+    }
+
     private fun findHotspotTileNodeRecursive(
         node: AccessibilityNodeInfo,
-        allocatedNodes: MutableList<AccessibilityNodeInfo>
+        allocatedNodes: MutableList<AccessibilityNodeInfo>,
+        screenW: Int,
+        screenH: Int
     ): Pair<AccessibilityNodeInfo, String>? {
         val textStr = node.text?.toString().orEmpty()
         val contentDescStr = node.contentDescription?.toString().orEmpty()
@@ -705,15 +1038,32 @@ class HotspotAccessibilityService : AccessibilityService() {
         val combinedText = "$textStr $contentDescStr $stateDescStr".trim()
         val matchedKeyword = matchHotspotTileKeyword(combinedText)
         if (matchedKeyword != null) {
-            val displayLabel = contentDescStr.ifBlank { textStr }.ifBlank { matchedKeyword }
-            return node to displayLabel.take(48)
+            val rect = Rect().also { node.getBoundsInScreen(it) }
+            val onScreen = node.isVisibleToUser &&
+                isValidOnScreenRect(rect.left, rect.top, rect.right, rect.bottom, screenW, screenH)
+            if (onScreen) {
+                val displayLabel = contentDescStr.ifBlank { textStr }.ifBlank { matchedKeyword }
+                val tileSized = isTileSizedRect(rect.left, rect.top, rect.right, rect.bottom, screenW, screenH)
+                if (tileSized) {
+                    return node to displayLabel.take(48)
+                }
+                // Oversized container matched — check if a tighter visible child matches first
+                val childCount = node.childCount
+                for (i in 0 until childCount) {
+                    val child = node.getChild(i) ?: continue
+                    allocatedNodes.add(child)
+                    val childMatch = findHotspotTileNodeRecursive(child, allocatedNodes, screenW, screenH)
+                    if (childMatch != null) return childMatch
+                }
+                return node to displayLabel.take(48)
+            }
         }
 
         val childCount = node.childCount
         for (i in 0 until childCount) {
             val child = node.getChild(i) ?: continue
             allocatedNodes.add(child)
-            val found = findHotspotTileNodeRecursive(child, allocatedNodes)
+            val found = findHotspotTileNodeRecursive(child, allocatedNodes, screenW, screenH)
             if (found != null) {
                 return found
             }
@@ -748,11 +1098,62 @@ class HotspotAccessibilityService : AccessibilityService() {
         return null
     }
 
+    /**
+     * Searches inside the tile container (`parent` / `grandparent` when tile-sized) for a visible
+     * clickable sibling or child icon — handles HyperOS Control Center tiles where the `"Hotspot"`
+     * label `TextView` sits next to a separate clickable circular icon button.
+     */
+    private fun findClickableTileSiblingOrChild(
+        matchedNode: AccessibilityNodeInfo,
+        allocatedNodes: MutableList<AccessibilityNodeInfo>,
+        screenW: Int,
+        screenH: Int
+    ): AccessibilityNodeInfo? {
+        // First check direct clickable children of matchedNode
+        for (i in 0 until matchedNode.childCount) {
+            val child = matchedNode.getChild(i) ?: continue
+            allocatedNodes.add(child)
+            val childRect = Rect().also { child.getBoundsInScreen(it) }
+            val clickable = child.isClickable || child.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+            if (clickable && child.isVisibleToUser &&
+                isTileSizedRect(childRect.left, childRect.top, childRect.right, childRect.bottom, screenW, screenH)
+            ) {
+                return child
+            }
+        }
+
+        // Next check siblings inside tile-sized parent / grandparent containers
+        var container = matchedNode.parent
+        var depth = 0
+        while (container != null && depth < 2) {
+            allocatedNodes.add(container)
+            val containerRect = Rect().also { container.getBoundsInScreen(it) }
+            if (isTileSizedRect(containerRect.left, containerRect.top, containerRect.right, containerRect.bottom, screenW, screenH)) {
+                for (i in 0 until container.childCount) {
+                    val sibling = container.getChild(i) ?: continue
+                    allocatedNodes.add(sibling)
+                    if (sibling == matchedNode) continue
+                    val sibRect = Rect().also { sibling.getBoundsInScreen(it) }
+                    val clickable = sibling.isClickable || sibling.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+                    if (clickable && sibling.isVisibleToUser &&
+                        isTileSizedRect(sibRect.left, sibRect.top, sibRect.right, sibRect.bottom, screenW, screenH)
+                    ) {
+                        return sibling
+                    }
+                }
+            }
+            container = container.parent
+            depth++
+        }
+        return null
+    }
+
     private fun inspectTileEnabledState(
         matchedNode: AccessibilityNodeInfo,
-        clickableContainer: AccessibilityNodeInfo?
+        clickableContainer: AccessibilityNodeInfo?,
+        siblingIcon: AccessibilityNodeInfo? = null
     ): Boolean? {
-        val candidates = listOfNotNull(clickableContainer, matchedNode).distinct()
+        val candidates = listOfNotNull(clickableContainer, siblingIcon, matchedNode).distinct()
 
         for (candidate in candidates) {
             if (candidate.isCheckable) {

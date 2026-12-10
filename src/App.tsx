@@ -1294,7 +1294,7 @@ export default function App() {
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#38BDF8]/25 pb-5">
             <div className="space-y-1">
               <h2 className="text-xl font-bold text-white">
-                Build &amp; Install AutoHotspot APK (v3.1.0)
+                Build &amp; Install AutoHotspot APK (v3.1.1)
               </h2>
               <p className="text-sm text-[#BAE6FD]">
                 Works on Android 8.0–15 (`minSdk = 26`) across all phone brands with zero external

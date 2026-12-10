@@ -27,8 +27,8 @@ android {
         applicationId = "com.autohotspot.app"
         minSdk = 26 // Android 8.0 Oreo through Android 15 (API 26–35)
         targetSdk = 35 // Android 15
-        versionCode = 8
-        versionName = "3.1.0"
+        versionCode = 9
+        versionName = "3.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
