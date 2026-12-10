@@ -139,10 +139,8 @@ class MainActivity : ComponentActivity() {
                     onToggleAutomation = viewModel::setAutomationEnabled,
                     onSelectDevice = viewModel::selectTargetDevice,
                     onRefresh = viewModel::refreshPermissionsAndBondedDevices,
-                    onStartWirelessPairing = viewModel::startWirelessPairing,
-                    onReconnectBuiltInEngine = viewModel::reconnectBuiltInEngine,
-                    onCancelWirelessPairing = viewModel::cancelWirelessPairing,
                     onToggleHotspotNow = viewModel::toggleHotspotNow,
+                    onRunInternalTests = viewModel::runInternalSelfTests,
                     onClearLogs = viewModel::clearLogs
                 )
             }
@@ -174,30 +172,17 @@ fun AutoHotspotOceanApp(
     onToggleAutomation: (Boolean) -> Unit,
     onSelectDevice: (PairedBluetoothDevice) -> Unit,
     onRefresh: () -> Unit,
-    onStartWirelessPairing: () -> Unit,
-    onReconnectBuiltInEngine: () -> Unit,
-    onCancelWirelessPairing: () -> Unit,
     onToggleHotspotNow: () -> Unit,
+    onRunInternalTests: () -> Unit,
     onClearLogs: () -> Unit
 ) {
     val context = LocalContext.current
     var currentPage by rememberSaveable { mutableStateOf(AppPage.SETUP) }
-    var pendingPairingAfterPermission by rememberSaveable { mutableStateOf(false) }
 
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
+    ) {
         onRefresh()
-        if (pendingPairingAfterPermission) {
-            pendingPairingAfterPermission = false
-            val notifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                results[Manifest.permission.POST_NOTIFICATIONS] == true ||
-                hasNotificationPermission(context)
-            if (notifOk) {
-                onStartWirelessPairing()
-                WirelessPairingService.openWirelessDebuggingSettings(context)
-            }
-        }
     }
 
     val requestBluetoothAndNotificationPermissions: () -> Unit = {
@@ -214,16 +199,6 @@ fun AutoHotspotOceanApp(
             runtimePermissionLauncher.launch(perms)
         } else {
             onRefresh()
-        }
-    }
-
-    val launchBuiltInEnginePairing: () -> Unit = {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission(context)) {
-            pendingPairingAfterPermission = true
-            runtimePermissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
-        } else {
-            onStartWirelessPairing()
-            WirelessPairingService.openWirelessDebuggingSettings(context)
         }
     }
 
@@ -286,10 +261,9 @@ fun AutoHotspotOceanApp(
                             onOpenAccessibilitySettings = {
                                 HotspotAccessibilityService.openAccessibilitySettings(context)
                             },
-                            onStartEnginePairing = launchBuiltInEnginePairing,
-                            onReconnectEngine = onReconnectBuiltInEngine,
-                            onCancelPairing = onCancelWirelessPairing,
-                            onOpenWriteSettings = { openWriteSettingsScreen(context) },
+                            onOpenRestrictedSettingsUnlock = {
+                                HotspotAccessibilityService.openAppDetailsForRestrictedSettingsUnlock(context)
+                            },
                             onRequestBatteryExemption = { requestIgnoreBatteryOptimizations(context) },
                             onGoToBluetoothPage = { currentPage = AppPage.BLUETOOTH }
                         )
@@ -308,6 +282,7 @@ fun AutoHotspotOceanApp(
                         StatusAndLogsSectionPage(
                             uiState = uiState,
                             onToggleHotspotNow = onToggleHotspotNow,
+                            onRunInternalTests = onRunInternalTests,
                             onClearLogs = onClearLogs
                         )
                     }
@@ -514,10 +489,7 @@ private fun SetupSectionPage(
     onToggleAutomation: (Boolean) -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
-    onStartEnginePairing: () -> Unit,
-    onReconnectEngine: () -> Unit,
-    onCancelPairing: () -> Unit,
-    onOpenWriteSettings: () -> Unit,
+    onOpenRestrictedSettingsUnlock: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
     onGoToBluetoothPage: () -> Unit
 ) {
@@ -600,14 +572,11 @@ private fun SetupSectionPage(
 
             OceanHairlineDivider()
 
-            // Item 2: HotspotAccessibilityService Quick Settings Tile FSM (Works on all phones with zero Wi-Fi/ADB dependency)
-            val engineSubtitle = when {
-                uiState.isAccessibilityEnabled ->
-                    "Quick Settings FSM Active • 5s timeout & 3s circuit breaker"
-                uiState.isBuiltInDaemonActive ->
-                    "Built-In Engine Active • Works offline on 4G/5G"
-                else ->
-                    "Enable AutoHotspot in Accessibility Settings (toggles Quick Settings tile)"
+            // Item 2: HotspotAccessibilityService Quick Settings Tile FSM (Play Protect Clean - Scoped to SystemUI)
+            val engineSubtitle = if (uiState.isAccessibilityEnabled) {
+                "Quick Settings FSM Active • 5s timeout & 3s circuit breaker"
+            } else {
+                "Enable AutoHotspot in Accessibility Settings (toggles Quick Settings tile)"
             }
 
             SetupStepRow(
@@ -618,6 +587,34 @@ private fun SetupSectionPage(
                 actionLabel = "Enable",
                 onAction = onOpenAccessibilitySettings
             )
+
+            // Android 13–15 helper link if the OS shows "Restricted setting" on sideloaded APKs
+            if (!engineReady && uiState.isAndroid13OrNewer) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpenRestrictedSettingsUnlock() }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Android 13+ 'Restricted setting'? Tap to allow in App Info (⋮)",
+                        fontSize = 11.sp,
+                        color = CyanHighlightLight,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "App Info →",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimaryWhite
+                    )
+                }
+            }
 
             OceanHairlineDivider()
 
@@ -1021,6 +1018,7 @@ private fun BluetoothSectionPage(
 private fun StatusAndLogsSectionPage(
     uiState: AutoHotspotUiState,
     onToggleHotspotNow: () -> Unit,
+    onRunInternalTests: () -> Unit,
     onClearLogs: () -> Unit
 ) {
     // Live Summary Metrics Card
@@ -1044,13 +1042,12 @@ private fun StatusAndLogsSectionPage(
             OceanHairlineDivider()
             StatusRowItem(
                 label = "Control Engine",
-                value = when {
-                    uiState.isAccessibilityEnabled -> "Accessibility FSM (${uiState.fsmState.name})"
-                    uiState.isBuiltInDaemonActive -> "Built-In Engine (Ready)"
-                    uiState.hasWriteSettings -> "System Settings API"
-                    else -> "Setup Needed"
+                value = if (uiState.isAccessibilityEnabled) {
+                    "Accessibility FSM (${uiState.fsmState.name})"
+                } else {
+                    "Setup Needed"
                 },
-                highlight = uiState.isAccessibilityEnabled || uiState.isBuiltInDaemonActive || uiState.hasWriteSettings
+                highlight = uiState.isAccessibilityEnabled
             )
             OceanHairlineDivider()
             Text(
@@ -1064,36 +1061,59 @@ private fun StatusAndLogsSectionPage(
         }
     }
 
-    // Explicit Full-Width Enable / Disable Hotspot Button
-    Button(
-        onClick = onToggleHotspotNow,
-        enabled = !uiState.isTestingHotspot,
-        shape = RoundedCornerShape(50),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = CyanHighlightMid,
-            contentColor = DeepNavyInk
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(50.dp)
+    // Explicit Full-Width Enable / Disable Hotspot Button + Internal Self-Test Button
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Icon(
-            imageVector = Icons.Outlined.PowerSettingsNew,
-            contentDescription = null,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = when {
-                uiState.isTestingHotspot -> "Toggling Hotspot..."
-                uiState.isHotspotActive -> "Disable Mobile Hotspot"
-                else -> "Enable Mobile Hotspot"
-            },
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            softWrap = false
-        )
+        Button(
+            onClick = onToggleHotspotNow,
+            enabled = !uiState.isTestingHotspot,
+            shape = RoundedCornerShape(50),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = CyanHighlightMid,
+                contentColor = DeepNavyInk
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .height(50.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.PowerSettingsNew,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = when {
+                    uiState.isTestingHotspot -> "Toggling..."
+                    uiState.isHotspotActive -> "Disable Hotspot"
+                    else -> "Enable Hotspot"
+                },
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
+        OutlinedButton(
+            onClick = onRunInternalTests,
+            shape = RoundedCornerShape(50),
+            border = BorderStroke(1.5.dp, CyanHighlightMid),
+            colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = TextPrimaryWhite
+            ),
+            modifier = Modifier.height(50.dp)
+        ) {
+            Text(
+                text = "Self-Test",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 
     // Activity & Error Logs Header (fixed height so Clear button appearing/disappearing never shifts logs)

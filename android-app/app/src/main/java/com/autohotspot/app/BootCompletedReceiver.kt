@@ -8,8 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
- * Restores the [BluetoothMonitorService] automatically after a device reboot or app update
- * and triggers hybrid post-reboot recovery for the built-in UID 2000 hotspot engine.
+ * Restores [BluetoothTriggerService] and [BluetoothMonitorService] automatically after a device
+ * reboot or app update when automation is enabled.
  */
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -26,13 +26,6 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 if (prefs.isAutomationEnabled && prefs.targetDeviceAddress.isNotBlank()) {
                     BluetoothTriggerService.start(appCtx)
                     BluetoothMonitorService.start(appCtx)
-                }
-
-                // Hybrid post-reboot recovery: if paired previously and daemon stopped on reboot,
-                // post a one-tap reboot reminder notification (BluetoothMonitorService also
-                // runs a passive mDNS auto-reconnect listener whenever Wireless Debugging turns ON).
-                if (prefs.isBuiltInAdbPaired && !BuiltInAdbManager.isDaemonAliveBlocking(appCtx)) {
-                    BluetoothMonitorService.showRebootReminderNotification(appCtx)
                 }
             } finally {
                 pendingResult.finish()

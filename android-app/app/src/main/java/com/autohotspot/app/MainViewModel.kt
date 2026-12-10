@@ -13,7 +13,6 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
-import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -49,18 +48,14 @@ data class AutoHotspotUiState(
     val isTestingHotspot: Boolean = false,
     val activeDebounceRemainingSec: Int? = null,
     val manualOverrideProtected: Boolean = false,
-    val activeEngine: String = "Idle",
+    val activeEngine: String = "HotspotAccessibilityService",
     val lastEventMessage: String = "Ready",
     val stageTrace: List<String> = emptyList(),
     val logs: List<BluetoothMonitorService.HotspotLogItem> = emptyList(),
     val isXiaomiHyperOs: Boolean = SecurityValidator.isXiaomiHyperOsDevice(),
-    val isAndroid11OrNewer: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
-    val hasWriteSettings: Boolean = false,
+    val isAndroid13OrNewer: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
     val isAccessibilityEnabled: Boolean = false,
     val fsmState: HotspotAccessibilityService.FsmState = HotspotAccessibilityService.FsmState.IDLE,
-    val isBuiltInAdbPaired: Boolean = false,
-    val isBuiltInDaemonActive: Boolean = false,
-    val pairingState: WirelessPairingService.PairingUiState = WirelessPairingService.PairingUiState.Idle,
     val missingRequirements: List<MissingRequirement> = emptyList()
 )
 
@@ -73,7 +68,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pairedDevices = MutableStateFlow<List<PairedBluetoothDevice>>(emptyList())
     private val _missingRequirements = MutableStateFlow<List<MissingRequirement>>(emptyList())
     private val _isTestingHotspot = MutableStateFlow(false)
-    private val _isBuiltInDaemonActive = MutableStateFlow(false)
     private val _statusRefreshTick = MutableStateFlow(0)
 
     private val bondStateReceiver = object : BroadcastReceiver() {
@@ -91,11 +85,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val engineAuxFlow = combine(
         _isTestingHotspot,
-        _isBuiltInDaemonActive,
-        WirelessPairingService.state,
+        HotspotAccessibilityService.fsmStateFlow,
         _statusRefreshTick
-    ) { testing, daemonActive, pairingState, _ ->
-        Triple(testing, daemonActive, pairingState)
+    ) { testing, fsmState, _ ->
+        Pair(testing, fsmState)
     }
 
     val uiState: StateFlow<AutoHotspotUiState> = combine(
@@ -104,7 +97,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _pairedDevices,
         _missingRequirements,
         engineAuxFlow
-    ) { prefs, serviceStatus, paired, missing, (isTesting, daemonActive, pairingState) ->
+    ) { prefs, serviceStatus, paired, missing, (isTesting, fsmState) ->
         val actualHotspotOn = hotspotController.isHotspotEnabled()
         val accessibilityReady = HotspotAccessibilityService.isAccessibilityServiceEnabled(appContext)
 
@@ -124,13 +117,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             stageTrace = serviceStatus.stageTrace,
             logs = serviceStatus.logs,
             isXiaomiHyperOs = SecurityValidator.isXiaomiHyperOsDevice(),
-            isAndroid11OrNewer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
-            hasWriteSettings = Settings.System.canWrite(appContext),
+            isAndroid13OrNewer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
             isAccessibilityEnabled = accessibilityReady,
-            fsmState = HotspotAccessibilityService.fsmStateFlow.value,
-            isBuiltInAdbPaired = prefs.isBuiltInAdbPaired,
-            isBuiltInDaemonActive = daemonActive,
-            pairingState = pairingState,
+            fsmState = fsmState,
             missingRequirements = missing
         )
     }.stateIn(
@@ -140,13 +129,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
-        viewModelScope.launch {
-            WirelessPairingService.state.collect { state ->
-                if (state is WirelessPairingService.PairingUiState.Success) {
-                    refreshBuiltInDaemonStatus()
-                }
-            }
-        }
         refreshPermissionsAndBondedDevices()
         registerBondStateReceiver()
     }
@@ -174,27 +156,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshPermissionsAndBondedDevices() {
         _statusRefreshTick.value += 1
         loadBondedBluetoothDevices()
-        refreshBuiltInDaemonStatus()
+        checkMissingRequirements()
     }
 
-    private fun refreshBuiltInDaemonStatus() {
-        viewModelScope.launch {
-            val alive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                withContext(Dispatchers.IO) {
-                    BuiltInAdbManager.isDaemonAliveBlocking(appContext)
-                }
-            } else {
-                false
-            }
-            _isBuiltInDaemonActive.value = alive
-            if (alive) {
-                BluetoothMonitorService.dismissRebootReminder(appContext)
-            }
-            checkMissingRequirements(builtInActive = alive)
-        }
-    }
-
-    private fun checkMissingRequirements(builtInActive: Boolean = _isBuiltInDaemonActive.value) {
+    private fun checkMissingRequirements() {
         val missing = mutableListOf<MissingRequirement>()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -218,12 +183,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val accessibilityReady = HotspotAccessibilityService.isAccessibilityServiceEnabled(appContext)
-        val engineReady = accessibilityReady || if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            builtInActive
-        } else {
-            Settings.System.canWrite(appContext)
-        }
-        if (!engineReady) {
+        if (!accessibilityReady) {
             missing.add(MissingRequirement.HOTSPOT_ENGINE)
         }
 
@@ -265,18 +225,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _pairedDevices.value = bonded
     }
 
-    fun startWirelessPairing() {
-        WirelessPairingService.startPairing(appContext)
-    }
-
-    fun reconnectBuiltInEngine() {
-        WirelessPairingService.connectAndStartDaemon(appContext)
-    }
-
-    fun cancelWirelessPairing() {
-        WirelessPairingService.cancelPairing(appContext)
-    }
-
     fun toggleHotspotNow() {
         if (_isTestingHotspot.value) return
         viewModelScope.launch {
@@ -301,7 +249,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         preferencesRepository.setWasEnabledByAutomation(result.enabled)
                     }
                 } else {
-                    refreshBuiltInDaemonStatus()
+                    checkMissingRequirements()
                 }
 
                 BluetoothMonitorService.recordDiagnosticResult(
@@ -311,6 +259,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 _isTestingHotspot.value = false
             }
+        }
+    }
+
+    /**
+     * Runs the 5-part Internal Self-Test Suite and logs the results to the Activity & Error Logs.
+     */
+    fun runInternalSelfTests() {
+        viewModelScope.launch {
+            val report = withContext(Dispatchers.Default) {
+                HotspotAccessibilityService.runInternalSelfTestSuite()
+            }
+            report.results.asReversed().forEach { tc ->
+                BluetoothMonitorService.appendLog(
+                    title = if (tc.passed) "PASS: ${tc.name}" else "FAIL: ${tc.name}",
+                    detail = tc.detail,
+                    isError = !tc.passed
+                )
+            }
+            BluetoothMonitorService.appendLog(
+                title = "Internal Self-Test: ${report.passedCount}/${report.totalCount} Passed",
+                detail = if (report.allPassed) {
+                    "Play Protect clean, BluetoothTriggerService & 5-state Accessibility FSM verified"
+                } else {
+                    "One or more internal checks failed"
+                },
+                isError = !report.allPassed
+            )
         }
     }
 

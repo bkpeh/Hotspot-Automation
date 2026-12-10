@@ -15,10 +15,6 @@ import icLauncherRaw from '../../android-app/app/src/main/res/mipmap-anydpi-v26/
 import icLauncherRoundRaw from '../../android-app/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml?raw';
 import securityValidatorRaw from '../../android-app/app/src/main/java/com/autohotspot/app/SecurityValidator.kt?raw';
 import prefsRepoRaw from '../../android-app/app/src/main/java/com/autohotspot/app/PreferencesRepository.kt?raw';
-import privilegedDaemonRaw from '../../android-app/app/src/main/java/com/autohotspot/app/PrivilegedHotspotDaemon.kt?raw';
-import builtInAdbManagerRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BuiltInAdbManager.kt?raw';
-import wirelessPairingServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/WirelessPairingService.kt?raw';
-import wirelessPairingReplyReceiverRaw from '../../android-app/app/src/main/java/com/autohotspot/app/WirelessPairingReplyReceiver.kt?raw';
 import hotspotControllerRaw from '../../android-app/app/src/main/java/com/autohotspot/app/HotspotController.kt?raw';
 import bluetoothTriggerServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BluetoothTriggerService.kt?raw';
 import hotspotAccessibilityServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/HotspotAccessibilityService.kt?raw';
@@ -27,6 +23,7 @@ import monitorServiceRaw from '../../android-app/app/src/main/java/com/autohotsp
 import bootReceiverRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BootCompletedReceiver.kt?raw';
 import mainViewModelRaw from '../../android-app/app/src/main/java/com/autohotspot/app/MainViewModel.kt?raw';
 import mainActivityRaw from '../../android-app/app/src/main/java/com/autohotspot/app/MainActivity.kt?raw';
+import internalTestRaw from '../../android-app/app/src/test/java/com/autohotspot/app/AutoHotspotInternalTest.kt?raw';
 import setupGuideRaw from '../../android-app/SETUP_GUIDE.md?raw';
 import signingKeystoreB64Raw from '../../android-app/app/autohotspot-signing.keystore.b64?raw';
 
@@ -72,8 +69,8 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Compile Debug APK (Directly Installable on Android)
-        run: gradle assembleDebug --no-daemon
+      - name: Run Internal JUnit Verification & Compile Play-Protect-Clean APK
+        run: gradle testDebugUnitTest assembleDebug --no-daemon
 
       - name: Rename APK
         run: cp app/build/outputs/apk/debug/app-debug.apk AutoHotspot-debug.apk
@@ -105,7 +102,7 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     relativePath: 'app/src/main/java/com/autohotspot/app/HotspotAccessibilityService.kt',
     language: 'kotlin',
     layer: '2. Accessibility Automation Engine (5-State FSM)',
-    summary: 'Strict 5-state FSM (IDLE -> EXPANDING_QS -> FINDING_TILE -> TOGGLING -> DISMISSING_QS -> IDLE) with 5s global timeout, 3s tile search circuit breaker, screen wake lock / lock-screen guard, OEM label substring matching, and node recycling.',
+    summary: 'Strict 5-state FSM (IDLE -> EXPANDING_QS -> FINDING_TILE -> TOGGLING -> DISMISSING_QS -> IDLE) with 5s global timeout, 3s tile search circuit breaker, screen wake lock / lock-screen guard, OEM label substring matching, and Play Protect clean SystemUI scoping.',
     content: hotspotAccessibilityServiceRaw,
     featuredInTabs: true,
   },
@@ -120,73 +117,43 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     featuredInTabs: true,
   },
   {
-    id: 'readme',
-    filename: 'README.md',
-    relativePath: 'README.md',
-    language: 'markdown',
-    layer: 'GitHub Repository README',
-    summary: 'Complete GitHub documentation covering BluetoothTriggerService, HotspotAccessibilityService 5-state FSM, and cloud APK instructions.',
-    content: readmeRaw,
+    id: 'internal-test',
+    filename: 'AutoHotspotInternalTest.kt',
+    relativePath: 'app/src/test/java/com/autohotspot/app/AutoHotspotInternalTest.kt',
+    language: 'kotlin',
+    layer: 'Automated Internal Verification Suite (JUnit 4)',
+    summary: 'Verifies Play Protect compliance, BluetoothTriggerService MAC validation, all 5 OEM Quick Settings tile labels, state inspection idempotency, 5-state FSM transitions, 3s circuit breaker, and locked-screen abort.',
+    content: internalTestRaw,
     featuredInTabs: true,
   },
   {
-    id: 'builtin-adb-manager',
-    filename: 'BuiltInAdbManager.kt',
-    relativePath: 'app/src/main/java/com/autohotspot/app/BuiltInAdbManager.kt',
-    language: 'kotlin',
-    layer: 'Built-In Wireless Debugging Engine (v2.0)',
-    summary: 'Loopback-only ADB-over-TLS + SPAKE2+ client with AndroidKeyStore AES-256-GCM encrypted RSA identity that launches PrivilegedHotspotDaemon as UID 2000 with zero external apps.',
-    content: builtInAdbManagerRaw,
+    id: 'accessibility-xml',
+    filename: 'hotspot_accessibility_service.xml',
+    relativePath: 'app/src/main/res/xml/hotspot_accessibility_service.xml',
+    language: 'xml',
+    layer: 'Play Protect Scoped Accessibility Metadata',
+    summary: 'Scopes HotspotAccessibilityService strictly to android:packageNames="com.android.systemui" with minimal flagDefault so Play Protect knows the service can only inspect Quick Settings.',
+    content: accessibilityXmlRaw,
     featuredInTabs: true,
   },
   {
-    id: 'privileged-daemon',
-    filename: 'PrivilegedHotspotDaemon.kt',
-    relativePath: 'app/src/main/java/com/autohotspot/app/PrivilegedHotspotDaemon.kt',
-    language: 'kotlin',
-    layer: 'Resident UID 2000 app_process Daemon',
-    summary: 'Runs natively as UID 2000 (com.android.shell) over an abstract Unix domain socket with kernel SO_PEERCRED UID verification, 256-bit constant-time session token check, and fixed 4-command allowlist.',
-    content: privilegedDaemonRaw,
+    id: 'manifest',
+    filename: 'AndroidManifest.xml',
+    relativePath: 'app/src/main/AndroidManifest.xml',
+    language: 'xml',
+    layer: '100% Offline Manifest (Play Protect Safe)',
+    summary: 'Declares zero INTERNET permission, zero network sockets, and zero shell/ADB dependencies so Google Play Protect never blocks installation.',
+    content: manifestRaw,
     featuredInTabs: true,
-  },
-  {
-    id: 'wireless-pairing-service',
-    filename: 'WirelessPairingService.kt',
-    relativePath: 'app/src/main/java/com/autohotspot/app/WirelessPairingService.kt',
-    language: 'kotlin',
-    layer: 'mDNS Discovery & Quick-Reply Pairing',
-    summary: 'Discovers _adb-tls-pairing._tcp and _adb-tls-connect._tcp via NsdManager and posts a high-priority RemoteInput quick-reply notification for the 6-digit Wireless Debugging pairing code.',
-    content: wirelessPairingServiceRaw,
-    featuredInTabs: true,
-  },
-  {
-    id: 'wireless-pairing-reply-receiver',
-    filename: 'WirelessPairingReplyReceiver.kt',
-    relativePath: 'app/src/main/java/com/autohotspot/app/WirelessPairingReplyReceiver.kt',
-    language: 'kotlin',
-    layer: 'Quick-Reply Broadcast Receiver',
-    summary: 'Non-exported receiver capturing the 6-digit Wireless Debugging pairing code from the notification quick-reply input.',
-    content: wirelessPairingReplyReceiverRaw,
-    featuredInTabs: false,
   },
   {
     id: 'hotspot-controller',
     filename: 'HotspotController.kt',
     relativePath: 'app/src/main/java/com/autohotspot/app/HotspotController.kt',
     language: 'kotlin',
-    layer: 'Xiaomi HyperOS Hardware-Verified Engine',
-    summary: 'Play-Protect-clean hardware-verified engine: Stage 1 Built-In UID 2000 Engine (primary), Stage 2 optional external Shizuku Binder IPC, Stage 3 direct TetheringManager / WifiManager reflection.',
+    layer: 'Hotspot Controller (Zero HiddenApiBypass)',
+    summary: 'Play-Protect-clean hotspot controller delegating Quick Settings tile toggling to HotspotAccessibilityService with zero hidden API reflection libraries.',
     content: hotspotControllerRaw,
-    featuredInTabs: true,
-  },
-  {
-    id: 'security-validator',
-    filename: 'SecurityValidator.kt',
-    relativePath: 'app/src/main/java/com/autohotspot/app/SecurityValidator.kt',
-    language: 'kotlin',
-    layer: 'Security Validation Layer',
-    summary: 'Enforces loopback-only ADB host checks, 6-digit pairing code & port validation, APK classpath allowlists, EUI-48 MAC validation & redaction, and UID 2000 verification.',
-    content: securityValidatorRaw,
     featuredInTabs: true,
   },
   {
@@ -194,8 +161,8 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     filename: 'BluetoothMonitorService.kt',
     relativePath: 'app/src/main/java/com/autohotspot/app/BluetoothMonitorService.kt',
     language: 'kotlin',
-    layer: 'Tesla Multi-Profile Service & Reboot Recovery',
-    summary: 'Monitors ACL + Tesla A2DP + Hands-Free HFP broadcasts with hybrid post-reboot recovery (one-tap reminder notification + passive _adb-tls-connect._tcp mDNS auto-reconnect watcher).',
+    layer: 'Bluetooth Monitor & Auto-Disable Service',
+    summary: 'Coordinates ACL + A2DP + HFP Bluetooth state, 5s disconnect debounce, and 3s background sync to ensure Hotspot always disables when Bluetooth is disconnected.',
     content: monitorServiceRaw,
     featuredInTabs: true,
   },
@@ -205,7 +172,7 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     relativePath: 'app/src/main/java/com/autohotspot/app/MainActivity.kt',
     language: 'kotlin',
     layer: 'UI Layer (Jetpack Compose M3)',
-    summary: 'Single-screen Material 3 UI featuring the 4-state Built-In Hotspot Engine card, one-tap Wireless Debugging pairing, Test Hotspot button, and Hardware Verification Trace.',
+    summary: 'Ocean Blue 3-page UI (Setup, Bluetooth, Status & Logs) with 1-tap Enable/Disable Hotspot button, Android 13+ Restricted Settings App Info helper, and Self-Test runner.',
     content: mainActivityRaw,
     featuredInTabs: true,
   },
@@ -215,7 +182,7 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     relativePath: 'app/src/main/java/com/autohotspot/app/MainViewModel.kt',
     language: 'kotlin',
     layer: 'Presentation Layer (MVVM)',
-    summary: 'Coordinates Built-In UID 2000 daemon health checks, WirelessPairingService state, Bluetooth device discovery, and direct hotspot diagnostic tests.',
+    summary: 'Coordinates BluetoothTriggerService, HotspotAccessibilityService FSM state, paired Bluetooth devices, and internal self-tests.',
     content: mainViewModelRaw,
     featuredInTabs: true,
   },
@@ -224,19 +191,19 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     filename: 'PreferencesRepository.kt',
     relativePath: 'app/src/main/java/com/autohotspot/app/PreferencesRepository.kt',
     language: 'kotlin',
-    layer: 'Data Layer (Jetpack DataStore)',
-    summary: 'Persists target Bluetooth MAC, pairing state, and per-boot daemon IPC socket session metadata to Jetpack DataStore.',
+    layer: 'Data Layer (SharedPreferences + DataStore)',
+    summary: 'Persists selected Bluetooth MAC addresses and connect/disconnect toggle preferences across both SharedPreferences and Jetpack DataStore.',
     content: prefsRepoRaw,
     featuredInTabs: true,
   },
   {
-    id: 'manifest',
-    filename: 'AndroidManifest.xml',
-    relativePath: 'app/src/main/AndroidManifest.xml',
-    language: 'xml',
-    layer: 'Manifest & Play Protect Clean Hardening',
-    summary: 'Declares loopback-only INTERNET & multicast state for built-in Wireless Debugging, shortService pairing service, non-exported reply receiver, and zero AccessibilityService.',
-    content: manifestRaw,
+    id: 'security-validator',
+    filename: 'SecurityValidator.kt',
+    relativePath: 'app/src/main/java/com/autohotspot/app/SecurityValidator.kt',
+    language: 'kotlin',
+    layer: 'Security Validation Layer',
+    summary: 'Enforces IEEE 802.3 EUI-48 MAC validation, control-character sanitization, MAC redaction, and broadcast action allowlists.',
+    content: securityValidatorRaw,
     featuredInTabs: true,
   },
   {
@@ -244,19 +211,9 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     filename: 'app/build.gradle.kts',
     relativePath: 'app/build.gradle.kts',
     language: 'kotlin',
-    layer: 'App Gradle Configuration',
-    summary: 'Targets SDK 35 (Android 15) v2.0.0 with libadb-android, Conscrypt TLS 1.3, BouncyCastle, and persistent PKCS#12 keystore signing for in-place updates.',
+    layer: 'App Gradle Configuration (v3.1.0)',
+    summary: 'Pure AndroidX + Jetpack Compose build with zero libadb-android, zero hiddenapibypass, and dedicated V1+V2 publisher signing.',
     content: appGradleRaw,
-    featuredInTabs: true,
-  },
-  {
-    id: 'setup-guide',
-    filename: 'SETUP_GUIDE.md',
-    relativePath: 'SETUP_GUIDE.md',
-    language: 'markdown',
-    layer: 'Xiaomi 13 Ultra + Tesla & OWASP Guide',
-    summary: 'Step-by-step instructions for Xiaomi 13 Ultra (HyperOS) Shizuku setup, Tesla dual-Bluetooth pairing, and OWASP Top 10 security matrix.',
-    content: setupGuideRaw,
     featuredInTabs: true,
   },
   {
@@ -265,9 +222,29 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     relativePath: '.github/workflows/build-apk.yml',
     language: 'yaml',
     layer: 'Cloud APK Builder (GitHub Actions)',
-    summary: 'Compiles a directly installable AutoHotspot app-debug.apk on GitHub Actions using Node 24 actions (@v5).',
+    summary: 'Runs JUnit internal verification tests (testDebugUnitTest) and compiles AutoHotspot-debug.apk on GitHub Actions.',
     content: githubWorkflowRaw,
     featuredInTabs: true,
+  },
+  {
+    id: 'readme',
+    filename: 'README.md',
+    relativePath: 'README.md',
+    language: 'markdown',
+    layer: 'GitHub Repository README',
+    summary: 'Complete GitHub documentation covering BluetoothTriggerService, HotspotAccessibilityService 5-state FSM, Play Protect compliance, and cloud APK instructions.',
+    content: readmeRaw,
+    featuredInTabs: false,
+  },
+  {
+    id: 'setup-guide',
+    filename: 'SETUP_GUIDE.md',
+    relativePath: 'SETUP_GUIDE.md',
+    language: 'markdown',
+    layer: 'Setup & Play Protect Guide',
+    summary: 'Step-by-step instructions for 3-click setup and Android 13–15 Accessibility permission.',
+    content: setupGuideRaw,
+    featuredInTabs: false,
   },
   {
     id: 'boot-receiver',
@@ -275,19 +252,9 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     relativePath: 'app/src/main/java/com/autohotspot/app/BootCompletedReceiver.kt',
     language: 'kotlin',
     layer: 'System Broadcast Receiver',
-    summary: 'Protected by android.permission.RECEIVE_BOOT_COMPLETED; restarts BluetoothMonitorService after device reboot if automation was enabled.',
+    summary: 'Protected by android.permission.RECEIVE_BOOT_COMPLETED; restarts BluetoothTriggerService and BluetoothMonitorService after device reboot.',
     content: bootReceiverRaw,
     featuredInTabs: false,
-  },
-  {
-    id: 'accessibility-xml',
-    filename: 'hotspot_accessibility_service.xml',
-    relativePath: 'app/src/main/res/xml/hotspot_accessibility_service.xml',
-    language: 'xml',
-    layer: 'Accessibility Service Metadata',
-    summary: 'Configures typeWindowStateChanged | typeWindowContentChanged events and canRetrieveWindowContent for HotspotAccessibilityService.',
-    content: accessibilityXmlRaw,
-    featuredInTabs: true,
   },
   {
     id: 'data-extraction-xml',
@@ -355,7 +322,7 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     relativePath: 'app/proguard-rules.pro',
     language: 'properties',
     layer: 'ProGuard / R8 Rules',
-    summary: 'Preserves HiddenApiBypass, Shizuku, SecurityValidator, and HotspotController reflection signatures in release APKs.',
+    summary: 'Clean ProGuard rules with zero hidden API bypasses.',
     content: proguardRaw,
     featuredInTabs: false,
   },
@@ -365,7 +332,7 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     relativePath: 'app/src/main/res/values/strings.xml',
     language: 'xml',
     layer: 'Android Resources',
-    summary: 'Defines the AutoHotspot app name string resource.',
+    summary: 'Defines the AutoHotspot app name and Accessibility Service description.',
     content: stringsXmlRaw,
     featuredInTabs: false,
   },
@@ -424,8 +391,8 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     filename: 'autohotspot-signing.keystore.b64',
     relativePath: 'app/autohotspot-signing.keystore.b64',
     language: 'properties',
-    layer: 'Persistent APK Signing Keystore',
-    summary: 'Base64-encoded persistent PKCS#12 keystore (CN=Android Debug, O=Android, C=US) so every APK build shares the same signature for direct in-place updates.',
+    layer: 'Dedicated Publisher APK Signing Keystore',
+    summary: 'Base64-encoded dedicated PKCS#12 publisher keystore (CN=AutoHotspot Utility, O=AutoHotspot Open Source, C=SG) with V1+V2 signing.',
     content: signingKeystoreB64Raw,
     featuredInTabs: false,
   },

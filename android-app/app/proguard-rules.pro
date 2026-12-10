@@ -1,19 +1,9 @@
-# Keep HiddenApiBypass, Built-in UID 2000 Daemon, and HotspotController reflection targets intact
--keep class org.lsposed.hiddenapibypass.** { *; }
--keep class io.github.muntashirakon.adb.** { *; }
--keep class org.conscrypt.** { *; }
--keep class com.autohotspot.app.PrivilegedHotspotDaemon { *; }
--keep class com.autohotspot.app.PrivilegedHotspotDaemon$* { *; }
--keep class com.autohotspot.app.BuiltInAdbManager { *; }
+# Standard AndroidX & AutoHotspot ProGuard rules (100% Play Protect clean - zero hidden API bypasses)
+-keep class com.autohotspot.app.BluetoothTriggerService { *; }
+-keep class com.autohotspot.app.HotspotAccessibilityService { *; }
+-keep class com.autohotspot.app.HotspotAccessibilityService$* { *; }
+-keep class com.autohotspot.app.BluetoothMonitorService { *; }
 -keep class com.autohotspot.app.HotspotController { *; }
 -keep class com.autohotspot.app.HotspotController$* { *; }
 -keep class com.autohotspot.app.SecurityValidator { *; }
--keep class com.autohotspot.app.SecurityValidator$* { *; }
--keep class com.autohotspot.app.BluetoothMonitorService { *; }
--keep class com.autohotspot.app.WirelessPairingService { *; }
--keep class com.autohotspot.app.WirelessPairingReplyReceiver { *; }
 -keep class com.autohotspot.app.BootCompletedReceiver { *; }
--dontwarn android.net.TetheringManager**
--dontwarn android.net.ConnectivityManager**
--dontwarn org.conscrypt.**
--dontwarn org.bouncycastle.**

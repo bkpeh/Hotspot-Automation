@@ -6,8 +6,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Decode persistent PKCS#12 signing keystore so every GitHub Actions build and local build
-// produces the exact same APK signature — allowing direct in-place APK updates without uninstalling.
+// Decode dedicated publisher PKCS#12 signing keystore (V1 + V2 signing enabled)
 val persistentKeystoreFile = file("autohotspot-signing.keystore")
 val persistentKeystoreB64File = file("autohotspot-signing.keystore.b64")
 val envKeystoreB64 = System.getenv("ANDROID_KEYSTORE_BASE64")?.trim().orEmpty()
@@ -15,7 +14,7 @@ val envKeystoreB64 = System.getenv("ANDROID_KEYSTORE_BASE64")?.trim().orEmpty()
 if (envKeystoreB64.isNotEmpty()) {
     val cleanB64 = envKeystoreB64.replace("\\s+".toRegex(), "")
     persistentKeystoreFile.writeBytes(Base64.getDecoder().decode(cleanB64))
-} else if (!persistentKeystoreFile.exists() && persistentKeystoreB64File.exists()) {
+} else if (persistentKeystoreB64File.exists()) {
     val cleanB64 = persistentKeystoreB64File.readText().replace("\\s+".toRegex(), "")
     persistentKeystoreFile.writeBytes(Base64.getDecoder().decode(cleanB64))
 }
@@ -28,8 +27,8 @@ android {
         applicationId = "com.autohotspot.app"
         minSdk = 26 // Android 8.0 Oreo through Android 15 (API 26–35)
         targetSdk = 35 // Android 15
-        versionCode = 7
-        versionName = "3.0.0"
+        versionCode = 8
+        versionName = "3.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -45,6 +44,19 @@ android {
                 storePassword = System.getenv("ANDROID_STORE_PASSWORD") ?: "android"
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "androiddebugkey"
                 keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: "android"
+                enableV1Signing = true
+                enableV2Signing = true
+            }
+        }
+        create("releaseSigned") {
+            if (persistentKeystoreFile.exists()) {
+                storeFile = persistentKeystoreFile
+                storeType = "PKCS12"
+                storePassword = System.getenv("ANDROID_STORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: "android"
+                enableV1Signing = true
+                enableV2Signing = true
             }
         }
     }
@@ -54,9 +66,9 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.getByName("releaseSigned")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -87,7 +99,7 @@ android {
 }
 
 dependencies {
-    // Core AndroidX & Lifecycle (Pinned exact versions - OWASP A08 Software Integrity)
+    // Pure AndroidX & Jetpack Compose dependencies (Zero ADB, zero HiddenApiBypass, zero network libraries)
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
@@ -110,19 +122,9 @@ dependencies {
     // Kotlin Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Hidden API Bypass (allows reflection on ITetheringConnector, TetheringManager & WifiManager on API 28-35)
-    implementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")
-
-    // Built-In Self-Contained Wireless Debugging Engine (Zero external apps required)
-    implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
-    implementation("org.conscrypt:conscrypt-android:2.5.3")
-    implementation("org.bouncycastle:bcprov-jdk15to18:1.81")
+    // Unit Test Suite for automated internal verification
+    testImplementation("junit:junit:4.13.2")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
-}
-
-configurations.all {
-    exclude(group = "org.bouncycastle", module = "bcprov-jdk18on")
-    exclude(group = "org.bouncycastle", module = "bcpkix-jdk18on")
 }
