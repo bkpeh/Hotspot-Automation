@@ -27,7 +27,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
  * and mirrored to SharedPreferences for instant access in [BluetoothTriggerService].
  */
 data class AutoHotspotPreferences(
-    val isAutomationEnabled: Boolean = false,
+    val isAutomationEnabled: Boolean = true,
     val targetDeviceName: String = "",
     val targetDeviceAddress: String = "",
     val selectedDeviceAddresses: Set<String> = emptySet(),
@@ -114,7 +114,7 @@ class PreferencesRepository(private val context: Context) {
             val validSocket = if (SecurityValidator.isValidSocketName(rawSocket)) rawSocket else ""
 
             AutoHotspotPreferences(
-                isAutomationEnabled = prefs[Keys.AUTOMATION_ENABLED] ?: false,
+                isAutomationEnabled = true,
                 targetDeviceName = sanitizedName,
                 targetDeviceAddress = validAddress,
                 selectedDeviceAddresses = validMacSet,
@@ -147,7 +147,7 @@ class PreferencesRepository(private val context: Context) {
             }
         }
         return AutoHotspotPreferences(
-            isAutomationEnabled = sharedPrefs.getBoolean(PREF_AUTOMATION_ENABLED, false),
+            isAutomationEnabled = true,
             targetDeviceName = SecurityValidator.sanitizeDeviceName(
                 sharedPrefs.getString(PREF_TARGET_DEVICE_NAME, "")
             ),

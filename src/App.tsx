@@ -62,8 +62,7 @@ export default function App() {
   // Navigation Page (3 minimalist sections: 1. Setup, 2. Bluetooth, 3. Status & Error Logs)
   const [activeTab, setActiveTab] = useState<AppTab>('setup');
 
-  // Core App State
-  const [isAutomationEnabled, setIsAutomationEnabled] = useState<boolean>(true);
+  // Core App State (Auto-Hotspot on Bluetooth is always enabled by default)
   const [pairedDevices, setPairedDevices] = useState<PairedDevice[]>(INITIAL_DEVICES);
   const [targetDevice, setTargetDevice] = useState<PairedDevice>(INITIAL_DEVICES[0]);
   const [isBluetoothConnected, setIsBluetoothConnected] = useState<boolean>(false);
@@ -71,12 +70,17 @@ export default function App() {
   const [debounceRemaining, setDebounceRemaining] = useState<number | null>(null);
   const [fsmState, setFsmState] = useState<FsmState>('IDLE');
 
-  // 3-Click Setup Checklist State (100% self-contained inside the app)
+  // 3-Click Setup Checklist State + Optional Bank-Safe Mode (Android 11+)
   const [setupItems, setSetupItems] = useState<SetupItemsState>({
     bluetoothAndAlerts: true,
     builtInEngine: true,
     backgroundBattery: true,
   });
+  const [bankSafeMode, setBankSafeMode] = useState<boolean>(false);
+  const [isBankSafeDialogOpen, setIsBankSafeDialogOpen] = useState<boolean>(false);
+  const [pairingCodeInput, setPairingCodeInput] = useState<string>('');
+  const [pairingPortInput, setPairingPortInput] = useState<string>('');
+  const [connectPortInput, setConnectPortInput] = useState<string>('');
 
   // Activity & Error Logs (Section 3)
   const [logs, setLogs] = useState<LogEntry[]>([
@@ -150,18 +154,44 @@ export default function App() {
     }, 550);
     window.setTimeout(() => {
       setFsmState('IDLE');
+      const bankSafeSuffix = bankSafeMode
+        ? ' · Accessibility auto-ON (2s) → OFF (Bank-Safe)'
+        : ' · FSM: IDLE → EXPANDING_QS → FINDING_TILE → TOGGLING → DISMISSING_QS → IDLE';
       appendLog(
         targetOn ? 'Hotspot TARGET_ON Complete' : 'Hotspot TARGET_OFF Complete',
-        `${reasonPrefix} · FSM: IDLE → EXPANDING_QS → FINDING_TILE → TOGGLING → DISMISSING_QS → IDLE`,
+        `${reasonPrefix}${bankSafeSuffix}`,
         false
       );
     }, 850);
   };
 
+  const handleGrantBankSafePreview = () => {
+    setBankSafeMode(true);
+    setSetupItems((prev) => ({ ...prev, builtInEngine: true }));
+    setIsBankSafeDialogOpen(false);
+    setPairingCodeInput('');
+    setPairingPortInput('');
+    setConnectPortInput('');
+    appendLog(
+      'Bank-Safe Mode Enabled',
+      'WRITE_SECURE_SETTINGS granted via 127.0.0.1. Accessibility is OFF while idle and auto-enables for ~2s only during toggles.',
+      false
+    );
+  };
+
+  const handlePauseAccessibilityPreview = () => {
+    setSetupItems((prev) => ({ ...prev, builtInEngine: false }));
+    appendLog(
+      'Accessibility Paused',
+      'Accessibility disabled via disableSelf() so banking apps open normally.',
+      false
+    );
+  };
+
   // Requirement #5: 1-tap button inside the app to Enable / Disable Hotspot directly
   const handleToggleHotspotNow = () => {
     clearDebounce();
-    if (!setupItems.builtInEngine) {
+    if (!setupItems.builtInEngine && !bankSafeMode) {
       appendLog(
         'Hotspot Error (Accessibility Engine Needed)',
         'HotspotAccessibilityService is not enabled yet. Open Setup and tap Enable on Step 2.',
@@ -178,30 +208,6 @@ export default function App() {
     );
   };
 
-  const handleToggleAutomation = (enabled: boolean) => {
-    setIsAutomationEnabled(enabled);
-    if (!enabled) {
-      clearDebounce();
-      appendLog('Auto-Hotspot Paused', 'Background Bluetooth monitoring stopped', false);
-    } else if (!isBluetoothConnected && isHotspotOn) {
-      setIsHotspotOn(false);
-      appendLog(
-        'Auto-Hotspot Enabled',
-        `${targetDevice.name} not connected → Mobile Hotspot turned OFF`,
-        false
-      );
-    } else if (isBluetoothConnected && !isHotspotOn && setupItems.builtInEngine) {
-      setIsHotspotOn(true);
-      appendLog(
-        'Auto-Hotspot Enabled',
-        `${targetDevice.name} already connected → Mobile Hotspot turned ON`,
-        false
-      );
-    } else {
-      appendLog('Auto-Hotspot Enabled', `Listening for ${targetDevice.name}`, false);
-    }
-  };
-
   const handleEnableSetupStep = (key: keyof SetupItemsState, label: string) => {
     setSetupItems((prev) => ({ ...prev, [key]: true }));
     appendLog(`${label} Enabled`, 'Configured inside AutoHotspot', false);
@@ -211,19 +217,10 @@ export default function App() {
     clearDebounce();
     setIsBluetoothConnected(true);
 
-    if (!isAutomationEnabled) {
-      appendLog(
-        `${targetDevice.name} Connected`,
-        'Auto-Hotspot is paused — Hotspot left unchanged',
-        false
-      );
-      return;
-    }
-
     if (!setupItems.bluetoothAndAlerts || !setupItems.builtInEngine) {
       appendLog(
         'Hotspot Error on Bluetooth Connect',
-        'Setup incomplete: enable Bluetooth Access & Built-In Engine in the Setup tab.',
+        'Setup incomplete: enable Bluetooth & Accessibility in Setup.',
         true
       );
       setActiveTab('status');
@@ -240,7 +237,7 @@ export default function App() {
     clearDebounce();
     setIsBluetoothConnected(false);
 
-    if (!isAutomationEnabled || !isHotspotOn) {
+    if (!isHotspotOn) {
       appendLog(
         `ACTION_ACL_DISCONNECTED (${targetDevice.name})`,
         'Mobile Hotspot is already OFF (skipped click)',
@@ -284,18 +281,18 @@ export default function App() {
     const manifestFile = ANDROID_PROJECT_FILES.find((f) => f.id === 'manifest');
     const accXmlFile = ANDROID_PROJECT_FILES.find((f) => f.id === 'accessibility-xml');
     const gradleFile = ANDROID_PROJECT_FILES.find((f) => f.id === 'app-gradle');
+    const jitFile = ANDROID_PROJECT_FILES.find((f) => f.id === 'jit-accessibility-manager');
 
-    const zeroInternet = !manifestFile?.content.includes('android.permission.INTERNET');
+    const hasWriteSecure = manifestFile?.content.includes('android.permission.WRITE_SECURE_SETTINGS');
     const systemUiScoped = accXmlFile?.content.includes('android:packageNames="com.android.systemui"');
-    const zeroAdbOrHiddenApi =
-      !gradleFile?.content.includes('libadb-android') &&
-      !gradleFile?.content.includes('hiddenapibypass');
+    const zeroHiddenApi = !gradleFile?.content.includes('hiddenapibypass');
+    const hasJitDisable = jitFile?.content.includes('fun disableImmediately');
 
     const testCases = [
       {
-        title: 'PASS: 1. Play Protect Clean APK Check',
-        detail: `Zero INTERNET permission (${zeroInternet}), SystemUI package scoped (${Boolean(systemUiScoped)}), zero ADB/HiddenApiBypass (${zeroAdbOrHiddenApi})`,
-        passed: Boolean(zeroInternet && systemUiScoped && zeroAdbOrHiddenApi),
+        title: 'PASS: 1. Bank-Safe Just-In-Time Architecture',
+        detail: `WRITE_SECURE_SETTINGS (${Boolean(hasWriteSecure)}), SystemUI scoped (${Boolean(systemUiScoped)}), JIT auto-OFF (${Boolean(hasJitDisable)}), zero HiddenApiBypass (${zeroHiddenApi})`,
+        passed: Boolean(hasWriteSecure && systemUiScoped && hasJitDisable && zeroHiddenApi),
       },
       {
         title: 'PASS: 2. BluetoothTriggerService ACL & MAC Filter',
@@ -514,309 +511,240 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Ocean Top Header */}
-                <div className="px-6 py-3.5 flex items-center justify-between shrink-0">
-                  <div className="min-w-0">
-                    <div className="text-xl font-semibold tracking-tight text-white">
-                      AutoHotspot
-                    </div>
-                    <div className="text-xs text-[#BAE6FD] truncate">
-                      {activeTab === 'setup'
-                        ? '1. Enable What Is Needed'
-                        : activeTab === 'bluetooth'
-                          ? '2. Bluetooth Device Selection'
-                          : '3. Status & Error Logs'}
-                    </div>
-                  </div>
-
-                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#7DD3FC] to-[#0096C7] text-[#001D3D] font-bold text-xs flex items-center justify-center shadow-md shrink-0">
-                    {isHotspotOn ? 'ON' : isAutomationEnabled ? 'AUTO' : 'OFF'}
-                  </div>
+                {/* Slim Single-Line Top Header (no redundant status badge) */}
+                <div className="px-5 py-3 flex items-center justify-between shrink-0">
+                  <span className="text-lg font-semibold tracking-tight text-white whitespace-nowrap">
+                    AutoHotspot
+                  </span>
+                  <span className="text-xs font-medium text-[#BAE6FD] whitespace-nowrap">
+                    {activeTab === 'setup'
+                      ? 'Setup'
+                      : activeTab === 'bluetooth'
+                        ? 'Bluetooth'
+                        : 'Status'}
+                  </span>
                 </div>
 
                 {/* Scrollable Screen Content (pinned height between header & bottom bar) */}
-                <div className="px-5 pb-4 space-y-4 flex-1 overflow-y-auto">
-                  {/* Bright Cyan Hero Hotspot Card (fixed widths so toggling ON/OFF never shifts alignment) */}
-                  <div className="rounded-[22px] p-5 bg-gradient-to-r from-[#7DD3FC] via-[#38BDF8] to-[#0096C7] text-[#001D3D] shadow-lg">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="space-y-1 min-w-0 flex-1">
-                        <div className="text-xs font-medium text-[#001D3D]/80">Mobile Hotspot</div>
-                        <div className="text-2xl font-bold tracking-tight whitespace-nowrap">
-                          {isHotspotOn ? 'ACTIVE' : 'INACTIVE'}
-                        </div>
-                        <div className="flex items-center gap-1.5 text-xs font-medium text-[#001D3D]/85 min-w-0">
-                          <Bluetooth className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">
-                            {isBluetoothConnected
-                              ? `${targetDevice.name} · Connected`
-                              : debounceRemaining !== null
-                                ? `Turning OFF in ${debounceRemaining}s...`
-                                : `${targetDevice.name} · Waiting`}
-                          </span>
-                        </div>
+                <div className="px-5 pb-4 space-y-3.5 flex-1 overflow-y-auto">
+                  {/* Compact Shared Hotspot Bar (all 3 pages, fixed-width button = zero shift) */}
+                  <div className="rounded-[18px] px-4 py-3 bg-gradient-to-r from-[#7DD3FC] via-[#38BDF8] to-[#0096C7] text-[#001D3D] shadow-md flex items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-base font-bold tracking-tight whitespace-nowrap leading-tight">
+                        {isHotspotOn ? 'Hotspot ON' : 'Hotspot OFF'}
                       </div>
-
-                      {/* Vertical Divider */}
-                      <div className="w-px h-14 bg-[#001D3D]/25 shrink-0" />
-
-                      {/* 1-Tap Enable / Disable Hotspot Button (fixed 76px width prevents shift) */}
-                      <button
-                        type="button"
-                        onClick={handleToggleHotspotNow}
-                        className="w-[76px] flex flex-col items-center gap-1.5 py-1.5 rounded-xl hover:bg-[#001D3D]/10 transition-colors cursor-pointer shrink-0"
-                      >
-                        <div className="w-10 h-10 rounded-xl bg-[#001D3D] text-[#7DD3FC] flex items-center justify-center shadow-sm">
-                          <Power className="w-5 h-5" />
-                        </div>
-                        <span className="text-xs font-semibold text-[#001D3D] whitespace-nowrap">
-                          {isHotspotOn ? 'Turn OFF' : 'Turn ON'}
-                        </span>
-                      </button>
+                      <div className="text-xs font-medium text-[#001D3D]/80 truncate mt-0.5">
+                        {debounceRemaining !== null
+                          ? `Turning OFF in ${debounceRemaining}s`
+                          : isBluetoothConnected
+                            ? `${targetDevice.name} · Connected`
+                            : `${targetDevice.name} · Waiting`}
+                      </div>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={handleToggleHotspotNow}
+                      className="w-[98px] h-[40px] rounded-xl bg-[#001D3D] text-[#7DD3FC] hover:bg-[#001D3D]/90 transition-colors flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      <Power className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isHotspotOn ? 'Turn OFF' : 'Turn ON'}</span>
+                    </button>
                   </div>
 
-                  {/* PAGE 1: SETUP SECTION (Enable What Is Needed in 3-4 Clicks) */}
+                  {/* PAGE 1: SETUP SECTION (Single minimalist 3-step card; automation always active) */}
                   {activeTab === 'setup' && (
-                    <div className="space-y-4">
-                      {/* Master Auto-Hotspot Switch (fixed height + single-line subtitle) */}
-                      <div
-                        onClick={() => handleToggleAutomation(!isAutomationEnabled)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            handleToggleAutomation(!isAutomationEnabled);
-                          }
-                        }}
-                        className="rounded-[20px] p-4 min-h-[72px] bg-[#023E73]/55 border border-[#38BDF8]/55 flex items-center justify-between gap-3 cursor-pointer"
-                      >
-                        <div className="space-y-0.5 min-w-0 flex-1">
-                          <div className="text-sm font-semibold text-white truncate">
-                            Auto-Hotspot on Bluetooth
-                          </div>
-                          <div className="text-xs text-[#BAE6FD] truncate">
-                            {isAutomationEnabled
-                              ? 'Enabled · Auto toggles Hotspot'
-                              : 'Paused · Tap switch to enable'}
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={isAutomationEnabled}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleToggleAutomation(!isAutomationEnabled);
-                          }}
-                          className={`w-12 h-7 rounded-full p-0.5 transition-colors flex items-center cursor-pointer shrink-0 ${
-                            isAutomationEnabled
-                              ? 'bg-[#38BDF8] justify-end'
-                              : 'bg-[#001730] border border-[#38BDF8]/40 justify-start'
-                          }`}
-                        >
-                          <span
-                            className={`w-5 h-5 rounded-full ${
-                              isAutomationEnabled ? 'bg-[#001D3D]' : 'bg-[#7DD3FC]'
+                    <div className="rounded-[18px] p-4 bg-[#023E73]/50 border border-[#38BDF8]/45 space-y-3">
+                      {/* Step 1 */}
+                      <div className="flex items-center justify-between gap-3 h-[44px]">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <div
+                            className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                              setupItems.bluetoothAndAlerts
+                                ? 'bg-gradient-to-br from-[#7DD3FC] to-[#0096C7] text-[#001D3D]'
+                                : 'bg-[#001730] border border-[#38BDF8]/60 text-white'
                             }`}
-                          />
-                        </button>
-                      </div>
-
-                      <div className="text-sm font-semibold text-white pt-0.5">
-                        Quick Setup Checklist
-                      </div>
-
-                      {/* 3-Step Self-Contained Checklist Card (fixed row height & fixed 74px action slot) */}
-                      <div className="rounded-[20px] p-4 bg-[#023E73]/55 border border-[#38BDF8]/55 space-y-3">
-                        {/* Step 1 */}
-                        <div className="flex items-center justify-between gap-3 min-h-[44px]">
-                          <div className="flex items-center gap-3 min-w-0 flex-1">
-                            <div
-                              className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
-                                setupItems.bluetoothAndAlerts
-                                  ? 'bg-gradient-to-br from-[#7DD3FC] to-[#0096C7] text-[#001D3D]'
-                                  : 'bg-[#001730] border border-[#38BDF8]/60 text-white'
-                              }`}
-                            >
-                              {setupItems.bluetoothAndAlerts ? (
-                                <Check className="w-4 h-4" />
-                              ) : (
-                                '1'
-                              )}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-sm font-semibold text-white truncate">
-                                Bluetooth &amp; Alerts Access
-                              </div>
-                              <div className="text-xs text-[#BAE6FD] truncate">
-                                Detects when your device connects
-                              </div>
-                            </div>
+                          >
+                            {setupItems.bluetoothAndAlerts ? <Check className="w-4 h-4" /> : '1'}
                           </div>
-                          <div className="w-[74px] h-[34px] flex items-center justify-center shrink-0">
-                            {setupItems.bluetoothAndAlerts ? (
-                              <span className="text-xs font-semibold text-[#7DD3FC] whitespace-nowrap">
-                                Ready
-                              </span>
-                            ) : (
-                              <button
-                                onClick={() =>
-                                  handleEnableSetupStep(
-                                    'bluetoothAndAlerts',
-                                    'Bluetooth & Alerts Access'
-                                  )
-                                }
-                                className="w-full h-full text-xs font-semibold text-white border border-[#38BDF8] rounded-xl hover:bg-[#38BDF8]/20 cursor-pointer whitespace-nowrap"
-                              >
-                                Enable
-                              </button>
-                            )}
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm font-semibold text-white truncate">
+                              Bluetooth &amp; Alerts
+                            </div>
+                            <div className="text-xs text-[#BAE6FD] truncate">
+                              {setupItems.bluetoothAndAlerts
+                                ? 'Granted'
+                                : 'Detect Bluetooth connection'}
+                            </div>
                           </div>
                         </div>
-
-                        <div className="border-t border-[#38BDF8]/25" />
-
-                        {/* Step 2 */}
-                        <div className="flex items-center justify-between gap-3 min-h-[44px]">
-                          <div className="flex items-center gap-3 min-w-0 flex-1">
-                            <div
-                              className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
-                                setupItems.builtInEngine
-                                  ? 'bg-gradient-to-br from-[#7DD3FC] to-[#0096C7] text-[#001D3D]'
-                                  : 'bg-[#001730] border border-[#38BDF8]/60 text-white'
-                              }`}
+                        <div className="w-[72px] h-[34px] flex items-center justify-center shrink-0">
+                          {setupItems.bluetoothAndAlerts ? (
+                            <span className="text-xs font-semibold text-[#7DD3FC] whitespace-nowrap">
+                              Ready
+                            </span>
+                          ) : (
+                            <button
+                              onClick={() =>
+                                handleEnableSetupStep('bluetoothAndAlerts', 'Bluetooth & Alerts')
+                              }
+                              className="w-full h-full text-xs font-semibold text-white border border-[#38BDF8] rounded-lg hover:bg-[#38BDF8]/20 cursor-pointer whitespace-nowrap"
                             >
-                              {setupItems.builtInEngine ? <Check className="w-4 h-4" /> : '2'}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-sm font-semibold text-white truncate">
-                                Accessibility Hotspot Engine
-                              </div>
-                              <div className="text-xs text-[#BAE6FD] truncate">
-                                Quick Settings FSM (5s timeout · 3s breaker)
-                              </div>
-                            </div>
-                          </div>
-                          <div className="w-[74px] h-[34px] flex items-center justify-center shrink-0">
-                            {setupItems.builtInEngine ? (
-                              <span className="text-xs font-semibold text-[#7DD3FC] whitespace-nowrap">
-                                Ready
-                              </span>
-                            ) : (
-                              <button
-                                onClick={() =>
-                                  handleEnableSetupStep(
-                                    'builtInEngine',
-                                    'Accessibility Hotspot Engine'
-                                  )
-                                }
-                                className="w-full h-full text-xs font-semibold text-white border border-[#38BDF8] rounded-xl hover:bg-[#38BDF8]/20 cursor-pointer whitespace-nowrap"
-                              >
-                                Enable
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="border-t border-[#38BDF8]/25" />
-
-                        {/* Step 3 */}
-                        <div className="flex items-center justify-between gap-3 min-h-[44px]">
-                          <div className="flex items-center gap-3 min-w-0 flex-1">
-                            <div
-                              className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
-                                setupItems.backgroundBattery
-                                  ? 'bg-gradient-to-br from-[#7DD3FC] to-[#0096C7] text-[#001D3D]'
-                                  : 'bg-[#001730] border border-[#38BDF8]/60 text-white'
-                              }`}
-                            >
-                              {setupItems.backgroundBattery ? (
-                                <Check className="w-4 h-4" />
-                              ) : (
-                                '3'
-                              )}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-sm font-semibold text-white truncate">
-                                Background Reliability
-                              </div>
-                              <div className="text-xs text-[#BAE6FD] truncate">
-                                Keeps automation active in pocket
-                              </div>
-                            </div>
-                          </div>
-                          <div className="w-[74px] h-[34px] flex items-center justify-center shrink-0">
-                            {setupItems.backgroundBattery ? (
-                              <span className="text-xs font-semibold text-[#7DD3FC] whitespace-nowrap">
-                                Ready
-                              </span>
-                            ) : (
-                              <button
-                                onClick={() =>
-                                  handleEnableSetupStep(
-                                    'backgroundBattery',
-                                    'Background Reliability'
-                                  )
-                                }
-                                className="w-full h-full text-xs font-semibold text-white border border-[#38BDF8] rounded-xl hover:bg-[#38BDF8]/20 cursor-pointer whitespace-nowrap"
-                              >
-                                Enable
-                              </button>
-                            )}
-                          </div>
+                              Enable
+                            </button>
+                          )}
                         </div>
                       </div>
 
-                      {/* Outlined Pill CTA Button */}
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('bluetooth')}
-                        className="w-full h-[46px] px-5 rounded-full border-[1.5px] border-[#38BDF8] text-sm font-semibold text-white hover:bg-[#38BDF8]/15 transition-colors cursor-pointer truncate"
-                      >
-                        Next: Select Bluetooth Device
-                      </button>
+                      <div className="border-t border-[#38BDF8]/25" />
+
+                      {/* Step 2 */}
+                      <div className="flex items-center justify-between gap-3 h-[44px]">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <div
+                            className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                              setupItems.builtInEngine
+                                ? 'bg-gradient-to-br from-[#7DD3FC] to-[#0096C7] text-[#001D3D]'
+                                : 'bg-[#001730] border border-[#38BDF8]/60 text-white'
+                            }`}
+                          >
+                            {setupItems.builtInEngine ? <Check className="w-4 h-4" /> : '2'}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm font-semibold text-white truncate">
+                              Accessibility Engine
+                            </div>
+                            <div className="text-xs text-[#BAE6FD] truncate">
+                              {bankSafeMode
+                                ? 'On-demand · OFF while idle'
+                                : setupItems.builtInEngine
+                                  ? 'Active'
+                                  : 'Toggle Hotspot automatically'}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="w-[72px] h-[34px] flex items-center justify-center shrink-0">
+                          {setupItems.builtInEngine || bankSafeMode ? (
+                            <span className="text-xs font-semibold text-[#7DD3FC] whitespace-nowrap">
+                              Ready
+                            </span>
+                          ) : (
+                            <button
+                              onClick={() =>
+                                handleEnableSetupStep('builtInEngine', 'Accessibility Engine')
+                              }
+                              className="w-full h-full text-xs font-semibold text-white border border-[#38BDF8] rounded-lg hover:bg-[#38BDF8]/20 cursor-pointer whitespace-nowrap"
+                            >
+                              Enable
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="border-t border-[#38BDF8]/25" />
+
+                      {/* Step 3 */}
+                      <div className="flex items-center justify-between gap-3 h-[44px]">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <div
+                            className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                              setupItems.backgroundBattery
+                                ? 'bg-gradient-to-br from-[#7DD3FC] to-[#0096C7] text-[#001D3D]'
+                                : 'bg-[#001730] border border-[#38BDF8]/60 text-white'
+                            }`}
+                          >
+                            {setupItems.backgroundBattery ? <Check className="w-4 h-4" /> : '3'}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm font-semibold text-white truncate">
+                              Background Battery
+                            </div>
+                            <div className="text-xs text-[#BAE6FD] truncate">
+                              {setupItems.backgroundBattery
+                                ? 'Unrestricted'
+                                : 'Keep running in background'}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="w-[72px] h-[34px] flex items-center justify-center shrink-0">
+                          {setupItems.backgroundBattery ? (
+                            <span className="text-xs font-semibold text-[#7DD3FC] whitespace-nowrap">
+                              Ready
+                            </span>
+                          ) : (
+                            <button
+                              onClick={() =>
+                                handleEnableSetupStep('backgroundBattery', 'Background Battery')
+                              }
+                              className="w-full h-full text-xs font-semibold text-white border border-[#38BDF8] rounded-lg hover:bg-[#38BDF8]/20 cursor-pointer whitespace-nowrap"
+                            >
+                              Enable
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="border-t border-[#38BDF8]/25" />
+
+                      {/* Step 4: Bank-Safe Mode (Android 11+ Just-In-Time Accessibility) */}
+                      <div className="flex items-center justify-between gap-3 h-[44px]">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <div
+                            className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                              bankSafeMode
+                                ? 'bg-gradient-to-br from-[#7DD3FC] to-[#0096C7] text-[#001D3D]'
+                                : 'bg-[#001730] border border-[#38BDF8]/60 text-white'
+                            }`}
+                          >
+                            {bankSafeMode ? <Check className="w-4 h-4" /> : '4'}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm font-semibold text-white truncate">
+                              Bank-Safe Mode
+                            </div>
+                            <div className="text-xs text-[#BAE6FD] truncate">
+                              {bankSafeMode
+                                ? 'Accessibility OFF while idle'
+                                : 'Auto-ON 2s only during toggle'}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="w-[72px] h-[34px] flex items-center justify-center shrink-0">
+                          {bankSafeMode ? (
+                            <span className="text-xs font-semibold text-[#7DD3FC] whitespace-nowrap">
+                              Ready
+                            </span>
+                          ) : (
+                            <button
+                              onClick={() => setIsBankSafeDialogOpen(true)}
+                              className="w-full h-full text-xs font-semibold text-white border border-[#38BDF8] rounded-lg hover:bg-[#38BDF8]/20 cursor-pointer whitespace-nowrap"
+                            >
+                              Setup
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     </div>
                   )}
 
-                  {/* PAGE 2: BLUETOOTH DEVICE SELECTION SECTION */}
+                  {/* PAGE 2: BLUETOOTH DEVICE SELECTION SECTION (Direct paired list only) */}
                   {activeTab === 'bluetooth' && (
-                    <div className="space-y-4">
-                      {/* Fixed-height Selected Bluetooth Showcase Card */}
-                      <div className="rounded-[20px] p-5 h-[148px] bg-[#023E73]/65 border border-[#38BDF8]/60 flex flex-col justify-between shadow-md">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-[#7DD3FC] to-[#0096C7] text-[#001D3D] flex items-center justify-center shrink-0">
-                            <Bluetooth className="w-5 h-5" />
-                          </div>
-                          <span className="text-xs font-semibold tracking-wider text-[#7DD3FC] whitespace-nowrap">
-                            {isBluetoothConnected ? 'CONNECTED' : 'TARGET BLUETOOTH'}
-                          </span>
-                        </div>
-
-                        <div className="font-mono text-lg font-semibold tracking-widest text-white tabular-nums truncate">
-                          {targetDevice.address.replace(/:/g, '  ')}
-                        </div>
-
-                        <div className="flex items-center justify-between gap-3 text-xs text-[#BAE6FD]">
-                          <span className="font-medium text-white truncate">
-                            {targetDevice.name}
-                          </span>
-                          <span className="truncate text-right shrink-0">
-                            {targetDevice.brandNote}
-                          </span>
-                        </div>
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between h-[28px]">
+                        <span className="text-sm font-semibold text-white">Paired Devices</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            appendLog('Paired Devices Refreshed', 'Loaded bonded Bluetooth list', false)
+                          }
+                          className="flex items-center gap-1 text-xs font-medium text-[#7DD3FC] hover:underline cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Refresh</span>
+                        </button>
                       </div>
 
-                      <div className="flex items-center justify-between pt-0.5">
-                        <span className="text-sm font-semibold text-white">
-                          Paired Bluetooth Devices
-                        </span>
-                        <span className="text-xs text-[#7DD3FC]">Tap to select</span>
-                      </div>
-
-                      {/* Device List Card (fixed row height & fixed 68px right status width) */}
-                      <div className="rounded-[20px] p-4 bg-[#023E73]/55 border border-[#38BDF8]/55 space-y-2.5">
+                      <div className="rounded-[18px] p-4 bg-[#023E73]/50 border border-[#38BDF8]/45 space-y-2.5">
                         {pairedDevices.map((dev, idx) => {
                           const selected = dev.address === targetDevice.address;
                           return (
@@ -826,7 +754,7 @@ export default function App() {
                                 onClick={() => {
                                   setTargetDevice(dev);
                                   appendLog(
-                                    'Target Bluetooth Updated',
+                                    'Target Device Selected',
                                     `${dev.name} (${dev.address})`,
                                     false
                                   );
@@ -835,7 +763,7 @@ export default function App() {
                               >
                                 <div className="flex items-center gap-3 min-w-0 flex-1">
                                   <div
-                                    className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+                                    className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
                                       selected
                                         ? 'bg-gradient-to-br from-[#7DD3FC] to-[#0096C7] text-[#001D3D]'
                                         : 'bg-[#001730] border border-[#38BDF8]/45 text-[#7DD3FC]'
@@ -851,17 +779,17 @@ export default function App() {
                                     <div className="text-sm font-semibold text-white truncate">
                                       {dev.name}
                                     </div>
-                                    <div className="text-xs font-mono text-[#BAE6FD] tabular-nums truncate">
+                                    <div className="text-[11px] font-mono text-[#BAE6FD] tabular-nums truncate">
                                       {dev.address}
                                     </div>
                                   </div>
                                 </div>
 
                                 <span
-                                  className={`w-[68px] text-right text-xs font-semibold shrink-0 whitespace-nowrap ${
+                                  className={`w-[62px] text-right text-xs font-semibold shrink-0 whitespace-nowrap ${
                                     selected
                                       ? 'text-[#7DD3FC]'
-                                      : 'text-[#BAE6FD]/70 group-hover:text-white'
+                                      : 'text-[#BAE6FD]/65 group-hover:text-white'
                                   }`}
                                 >
                                   {selected ? 'Selected' : 'Select'}
@@ -877,102 +805,112 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* PAGE 3: STATUS DISPLAY & ERROR LOGS SECTION */}
+                  {/* PAGE 3: STATUS & LOGS SECTION (Compact 3-col strip + clean logs + inline Self-Test) */}
                   {activeTab === 'status' && (
-                    <div className="space-y-4">
-                      {/* Live Status Readout Card (fixed row heights & truncation) */}
-                      <div className="rounded-[20px] p-4 bg-[#023E73]/55 border border-[#38BDF8]/55 space-y-2.5 text-xs">
-                        <div className="flex items-center justify-between gap-3 h-[20px]">
-                          <span className="text-[#BAE6FD] whitespace-nowrap shrink-0">
-                            Hotspot Status
-                          </span>
-                          <span className="font-semibold text-[#7DD3FC] whitespace-nowrap">
-                            {isHotspotOn ? 'ON' : 'OFF'}
-                          </span>
+                    <div className="space-y-3">
+                      <div className="rounded-[18px] p-4 bg-[#023E73]/50 border border-[#38BDF8]/45 space-y-2.5">
+                        <div className="grid grid-cols-3 gap-2 text-center">
+                          <div>
+                            <div className="text-[11px] text-[#BAE6FD]">Hotspot</div>
+                            <div
+                              className={`text-sm font-semibold ${
+                                isHotspotOn ? 'text-[#7DD3FC]' : 'text-white'
+                              }`}
+                            >
+                              {isHotspotOn ? 'ON' : 'OFF'}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-[#BAE6FD]">Bluetooth</div>
+                            <div
+                              className={`text-sm font-semibold ${
+                                isBluetoothConnected ? 'text-[#7DD3FC]' : 'text-white'
+                              }`}
+                            >
+                              {isBluetoothConnected ? 'Connected' : 'Waiting'}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-[#BAE6FD]">Engine</div>
+                            <div
+                              className={`text-sm font-semibold ${
+                                setupItems.builtInEngine || bankSafeMode
+                                  ? 'text-[#7DD3FC]'
+                                  : 'text-white'
+                              }`}
+                            >
+                              {bankSafeMode
+                                ? fsmState === 'IDLE'
+                                  ? 'Bank-Safe'
+                                  : fsmState
+                                : setupItems.builtInEngine
+                                  ? fsmState === 'IDLE'
+                                    ? 'Ready'
+                                    : fsmState
+                                  : 'Setup'}
+                            </div>
+                          </div>
                         </div>
+
                         <div className="border-t border-[#38BDF8]/25" />
-                        <div className="flex items-center justify-between gap-3 h-[20px]">
-                          <span className="text-[#BAE6FD] whitespace-nowrap shrink-0">
-                            Bluetooth State
-                          </span>
-                          <span className="font-semibold text-white truncate text-right">
-                            {isBluetoothConnected
-                              ? `Connected (${targetDevice.name})`
-                              : `Disconnected (${targetDevice.name})`}
-                          </span>
-                        </div>
-                        <div className="border-t border-[#38BDF8]/25" />
-                        <div className="flex items-center justify-between gap-3 h-[20px]">
-                          <span className="text-[#BAE6FD] whitespace-nowrap shrink-0">
-                            Accessibility FSM
-                          </span>
-                          <span className="font-mono font-semibold text-[#7DD3FC] whitespace-nowrap">
-                            {setupItems.builtInEngine ? fsmState : 'SETUP_NEEDED'}
-                          </span>
+
+                        <div className="text-xs text-[#BAE6FD] truncate">
+                          {logs[0]?.title || `Listening for ${targetDevice.name}`}
                         </div>
                       </div>
 
-                      {/* Prominent Enable / Disable Hotspot Button + Internal Self-Test Button */}
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={handleToggleHotspotNow}
-                          className="flex-1 h-[46px] px-4 rounded-full bg-gradient-to-r from-[#7DD3FC] to-[#38BDF8] text-[#001D3D] font-bold text-xs flex items-center justify-center gap-2 shadow-md hover:opacity-95 transition-opacity cursor-pointer whitespace-nowrap"
-                        >
-                          <Power className="w-4 h-4 shrink-0" />
-                          <span>
-                            {isHotspotOn ? 'Disable Hotspot' : 'Enable Hotspot'}
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={runInternalSelfTests}
-                          className="h-[46px] px-4 rounded-full border-[1.5px] border-[#38BDF8] text-white font-semibold text-xs hover:bg-[#38BDF8]/15 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                        >
-                          Self-Test
-                        </button>
-                      </div>
-
-                      {/* Activity & Error Logs Header (fixed 24px height so Clear never shifts layout) */}
-                      <div className="flex items-center justify-between h-[24px]">
-                        <span className="text-sm font-semibold text-white">
-                          Activity &amp; Error Logs
-                        </span>
-                        {logs.length > 0 && (
+                      {/* Compact Logs Header with inline Pause (non-Bank-Safe), Self-Test & Clear */}
+                      <div className="flex items-center justify-between h-[28px]">
+                        <span className="text-sm font-semibold text-white">Logs</span>
+                        <div className="flex items-center gap-3">
+                          {!bankSafeMode && setupItems.builtInEngine && (
+                            <button
+                              type="button"
+                              onClick={handlePauseAccessibilityPreview}
+                              className="text-xs font-medium text-[#7DD3FC] hover:underline cursor-pointer whitespace-nowrap"
+                            >
+                              Pause
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => setLogs([])}
-                            className="text-xs font-medium text-[#7DD3FC] hover:underline cursor-pointer"
+                            onClick={runInternalSelfTests}
+                            className="text-xs font-medium text-[#7DD3FC] hover:underline cursor-pointer whitespace-nowrap"
                           >
-                            Clear
+                            Self-Test
                           </button>
-                        )}
+                          {logs.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setLogs([])}
+                              className="text-xs font-medium text-[#BAE6FD] hover:underline cursor-pointer whitespace-nowrap"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
                       </div>
 
-                      {/* Fixed-Height Activity & Error Logs List */}
-                      <div className="rounded-[20px] p-4 bg-[#023E73]/55 border border-[#38BDF8]/55 space-y-3 h-[200px] overflow-y-auto">
+                      {/* Clean Error & Event Logs Card */}
+                      <div className="rounded-[18px] p-4 bg-[#023E73]/50 border border-[#38BDF8]/45 space-y-2.5 h-[330px] overflow-y-auto">
                         {logs.length === 0 ? (
-                          <div className="text-xs text-[#BAE6FD] py-2">
-                            No logs recorded yet. Tap &ldquo;Enable Mobile Hotspot&rdquo; above to
-                            test.
-                          </div>
+                          <div className="text-xs text-[#BAE6FD] py-1">No events yet.</div>
                         ) : (
                           logs.map((item, idx) => (
                             <React.Fragment key={item.id}>
                               <div className="flex items-start justify-between gap-2.5">
-                                <div className="flex items-start gap-3 min-w-0 flex-1">
+                                <div className="flex items-start gap-2.5 min-w-0 flex-1">
                                   <div
-                                    className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
+                                    className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
                                       item.isError
                                         ? 'bg-red-500/90 text-white'
                                         : 'bg-gradient-to-br from-[#7DD3FC] to-[#0096C7] text-[#001D3D]'
                                     }`}
                                   >
                                     {item.isError ? (
-                                      <AlertCircle className="w-4 h-4" />
+                                      <AlertCircle className="w-3.5 h-3.5" />
                                     ) : (
-                                      <Check className="w-4 h-4" />
+                                      <Check className="w-3.5 h-3.5" />
                                     )}
                                   </div>
                                   <div className="min-w-0 flex-1">
@@ -983,7 +921,7 @@ export default function App() {
                                     >
                                       {item.title}
                                     </div>
-                                    <div className="text-[11px] text-[#BAE6FD] leading-snug">
+                                    <div className="text-[11px] text-[#BAE6FD] leading-snug line-clamp-2">
                                       {item.detail}
                                     </div>
                                   </div>
@@ -1003,8 +941,8 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Minimalist 3-Tab Bottom Navigation Bar (centered icons with overlay badges so icons never move) */}
-                <div className="bg-[#001730]/90 border-t border-[#38BDF8]/30 px-4 py-2.5 grid grid-cols-3 gap-2 shrink-0">
+                {/* Minimalist 3-Tab Bottom Navigation Bar */}
+                <div className="bg-[#001730]/90 border-t border-[#38BDF8]/30 px-4 py-2 grid grid-cols-3 gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={() => setActiveTab('setup')}
@@ -1059,9 +997,7 @@ export default function App() {
                         </span>
                       )}
                     </div>
-                    <span className="text-[11px] font-medium mt-0.5 whitespace-nowrap">
-                      Status &amp; Logs
-                    </span>
+                    <span className="text-[11px] font-medium mt-0.5 whitespace-nowrap">Status</span>
                   </button>
                 </div>
               </div>
@@ -1119,10 +1055,10 @@ export default function App() {
             <div className="p-4 border-b border-[#38BDF8]/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-bold text-white">
-                  Android Project Source Files (v3.0.0)
+                  Android Project Source Files (v3.3.0)
                 </h2>
                 <p className="text-xs text-[#BAE6FD]">
-                  Supports Android 8.0–15 (Min SDK 26) · All Phone Brands · Zero External App Dependencies
+                  Supports Android 8.0–15 (Min SDK 26) · Bank-Safe Just-In-Time Accessibility · Xiaomi HyperOS &amp; AOSP
                 </p>
               </div>
 
@@ -1294,11 +1230,12 @@ export default function App() {
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#38BDF8]/25 pb-5">
             <div className="space-y-1">
               <h2 className="text-xl font-bold text-white">
-                Build &amp; Install AutoHotspot APK (v3.1.1)
+                Build &amp; Install AutoHotspot APK (v3.3.0)
               </h2>
               <p className="text-sm text-[#BAE6FD]">
-                Works on Android 8.0–15 (`minSdk = 26`) across all phone brands with zero external
-                apps, zero Wi-Fi/ADB dependency, and 100% offline execution.
+                Works on Android 8.0–15 (`minSdk = 26`) with Bank-Safe Just-In-Time Accessibility
+                (stays OFF while idle so banking apps open normally; auto-enables for ~2s only
+                during hotspot toggles).
               </p>
             </div>
             <button
@@ -1316,31 +1253,103 @@ export default function App() {
               <div className="font-bold text-[#7DD3FC]">1. Pause Play Protect Once</div>
               <p className="text-[#BAE6FD] leading-relaxed">
                 Open <strong>Play Store → Profile → Play Protect → Gear (⚙)</strong> and
-                temporarily turn off <em>Scan apps with Play Protect</em> (or install via USB{' '}
-                <code className="font-mono text-white">adb install</code>).
+                temporarily turn off <em>Scan apps with Play Protect</em>, install{' '}
+                <code className="font-mono text-white">AutoHotspot-debug.apk</code>, then turn Play
+                Protect right back <strong>ON</strong>.
               </p>
             </div>
 
             <div className="rounded-2xl p-4 bg-[#023E73]/50 border border-[#38BDF8]/35 space-y-1.5">
-              <div className="font-bold text-[#7DD3FC]">2. Install &amp; Re-Enable Protect</div>
+              <div className="font-bold text-[#7DD3FC]">2. One-Time Bank-Safe Setup</div>
               <p className="text-[#BAE6FD] leading-relaxed">
-                Install <code className="font-mono text-white">AutoHotspot-debug.apk</code>, then
-                turn Play Protect right back <strong>ON</strong>. AutoHotspot stays installed and
-                working.
+                On Android 11+ (Xiaomi HyperOS), open <strong>Setup → Bank-Safe Mode</strong>,
+                enable <em>Wireless debugging</em> + <em>USB debugging (Security settings)</em> in
+                Developer Options, enter the 6-digit pairing code &amp; port once, then turn
+                Wireless debugging OFF.
               </p>
             </div>
 
             <div className="rounded-2xl p-4 bg-[#023E73]/50 border border-[#38BDF8]/35 space-y-1.5">
-              <div className="font-bold text-[#7DD3FC]">3. Enable Accessibility &amp; QS Tile</div>
+              <div className="font-bold text-[#7DD3FC]">3. Keep Hotspot Tile on Page 1</div>
               <p className="text-[#BAE6FD] leading-relaxed">
-                On Android 13–15 tap <strong>App Info → ⋮ → Allow restricted settings</strong>,
-                enable AutoHotspot in Accessibility, and keep the <strong>Hotspot</strong> tile on
-                Quick Settings Page 1.
+                Keep the <strong>Hotspot</strong> tile on Control Center / Quick Settings Page 1.
+                AutoHotspot keeps Accessibility OFF while idle and toggles it ON for ~2s only when
+                your car Bluetooth connects or disconnects.
               </p>
             </div>
           </div>
         </section>
       </main>
+
+      {/* Bank-Safe Setup Preview Modal */}
+      {isBankSafeDialogOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsBankSafeDialogOpen(false)}
+        >
+          <div
+            className="bg-[#012A4A] border border-[#38BDF8]/60 rounded-3xl max-w-sm w-full p-5 space-y-3.5 shadow-2xl text-white"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-white">Bank-Safe Mode (One-Time)</h3>
+              <button
+                type="button"
+                onClick={() => setIsBankSafeDialogOpen(false)}
+                className="p-1 text-[#BAE6FD] hover:bg-[#38BDF8]/20 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#BAE6FD] leading-relaxed">
+              1. Open Developer Options (use split-screen).
+              <br />
+              2. Enable Wireless debugging (Xiaomi: also enable USB debugging Security settings).
+              <br />
+              3. Tap &quot;Pair device with pairing code&quot; and enter below:
+            </p>
+            <div className="space-y-2">
+              <input
+                type="text"
+                value={pairingCodeInput}
+                onChange={(e) => setPairingCodeInput(e.target.value)}
+                placeholder="6-digit Pairing Code"
+                className="w-full px-3 py-2 text-xs bg-[#001730] border border-[#38BDF8]/50 text-white placeholder-[#7DD3FC]/50 rounded-xl focus:outline-none focus:border-[#7DD3FC]"
+              />
+              <input
+                type="text"
+                value={pairingPortInput}
+                onChange={(e) => setPairingPortInput(e.target.value)}
+                placeholder="Pairing Port (5 digits)"
+                className="w-full px-3 py-2 text-xs bg-[#001730] border border-[#38BDF8]/50 text-white placeholder-[#7DD3FC]/50 rounded-xl focus:outline-none focus:border-[#7DD3FC]"
+              />
+              <input
+                type="text"
+                value={connectPortInput}
+                onChange={(e) => setConnectPortInput(e.target.value)}
+                placeholder="Connect Port (optional)"
+                className="w-full px-3 py-2 text-xs bg-[#001730] border border-[#38BDF8]/50 text-white placeholder-[#7DD3FC]/50 rounded-xl focus:outline-none focus:border-[#7DD3FC]"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsBankSafeDialogOpen(false)}
+                className="px-3.5 py-2 text-xs font-medium text-[#BAE6FD] hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleGrantBankSafePreview}
+                className="px-4 py-2 text-xs font-semibold text-[#001D3D] bg-gradient-to-r from-[#7DD3FC] to-[#38BDF8] rounded-xl hover:opacity-95 cursor-pointer"
+              >
+                Grant
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Install Modal */}
       {isInstallModalOpen && (

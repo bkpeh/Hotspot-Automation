@@ -213,4 +213,57 @@ class AutoHotspotInternalTest {
         assertFalse(bothFailedRes.success)
         assertFalse(bothFailedRes.clickedTile)
     }
+
+    @Test
+    fun testBankSafeJustInTimeServiceListHelpers() {
+        val ownFull = "com.autohotspot.app/com.autohotspot.app.HotspotAccessibilityService"
+        val ownShort = "com.autohotspot.app/.HotspotAccessibilityService"
+        val otherA = "com.example.reader/.ScreenReaderService"
+        val otherB = "com.vendor.helper/com.vendor.helper.ClickHelper"
+
+        // Adding onto empty/null produces single entry
+        assertEquals(ownFull, JustInTimeAccessibilityManager.addServiceToEnabledList(null, ownFull))
+        assertEquals(ownFull, JustInTimeAccessibilityManager.addServiceToEnabledList("", ownFull))
+
+        // Adding preserves existing services and avoids duplicates across short/full component forms
+        val combined = JustInTimeAccessibilityManager.addServiceToEnabledList(otherA, ownFull)
+        assertEquals("$otherA:$ownFull", combined)
+        assertEquals(
+            "$otherA:$ownShort",
+            JustInTimeAccessibilityManager.addServiceToEnabledList("$otherA:$ownShort", ownFull)
+        )
+
+        // Removing removes ONLY AutoHotspot (matching both short and full forms) and preserves others
+        assertEquals(
+            "$otherA:$otherB",
+            JustInTimeAccessibilityManager.removeServiceFromEnabledList(
+                "$otherA:$ownFull:$otherB",
+                ownFull
+            )
+        )
+        assertEquals(
+            otherA,
+            JustInTimeAccessibilityManager.removeServiceFromEnabledList(
+                "$ownShort:$otherA",
+                ownFull
+            )
+        )
+        assertEquals(
+            "",
+            JustInTimeAccessibilityManager.removeServiceFromEnabledList(ownFull, ownFull)
+        )
+    }
+
+    @Test
+    fun testBankSafeSelfSignedRsaCertificateGeneration() {
+        val (privateKey, cert) = WirelessSecureGrantHelper.generateSelfSignedRsaCredentials()
+        assertEquals("RSA", privateKey.algorithm)
+        assertNotNull(privateKey.encoded)
+        assertTrue("Private key must be exportable PKCS#8 bytes", privateKey.encoded.isNotEmpty())
+        assertEquals("X.509", cert.type)
+        assertTrue(cert.subjectX500Principal.name.contains("AutoHotspot"))
+        // Cryptographically verifies ASN.1 DER encoding + SHA256withRSA self-signature
+        cert.verify(cert.publicKey)
+    }
 }
+

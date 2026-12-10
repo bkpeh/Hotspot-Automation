@@ -18,6 +18,8 @@ import prefsRepoRaw from '../../android-app/app/src/main/java/com/autohotspot/ap
 import hotspotControllerRaw from '../../android-app/app/src/main/java/com/autohotspot/app/HotspotController.kt?raw';
 import bluetoothTriggerServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BluetoothTriggerService.kt?raw';
 import hotspotAccessibilityServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/HotspotAccessibilityService.kt?raw';
+import justInTimeAccessibilityManagerRaw from '../../android-app/app/src/main/java/com/autohotspot/app/JustInTimeAccessibilityManager.kt?raw';
+import wirelessSecureGrantHelperRaw from '../../android-app/app/src/main/java/com/autohotspot/app/WirelessSecureGrantHelper.kt?raw';
 import accessibilityXmlRaw from '../../android-app/app/src/main/res/xml/hotspot_accessibility_service.xml?raw';
 import monitorServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BluetoothMonitorService.kt?raw';
 import bootReceiverRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BootCompletedReceiver.kt?raw';
@@ -137,12 +139,32 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     featuredInTabs: true,
   },
   {
+    id: 'jit-accessibility-manager',
+    filename: 'JustInTimeAccessibilityManager.kt',
+    relativePath: 'app/src/main/java/com/autohotspot/app/JustInTimeAccessibilityManager.kt',
+    language: 'kotlin',
+    layer: 'Bank-Safe Just-In-Time Coordinator (v3.3.0)',
+    summary: 'Keeps Accessibility completely OFF while idle so banking apps open normally; auto-enables HotspotAccessibilityService for ~2s only during a hotspot toggle and disables it immediately in finally.',
+    content: justInTimeAccessibilityManagerRaw,
+    featuredInTabs: true,
+  },
+  {
+    id: 'wireless-secure-grant-helper',
+    filename: 'WirelessSecureGrantHelper.kt',
+    relativePath: 'app/src/main/java/com/autohotspot/app/WirelessSecureGrantHelper.kt',
+    language: 'kotlin',
+    layer: 'Phone-Only Wireless Debugging Grant (Android 11+)',
+    summary: 'One-time localhost (127.0.0.1) Wireless Debugging pairing helper that grants WRITE_SECURE_SETTINGS permanently without a PC, including pure-Kotlin RSA/X.509 credentials and Xiaomi HyperOS guidance.',
+    content: wirelessSecureGrantHelperRaw,
+    featuredInTabs: true,
+  },
+  {
     id: 'manifest',
     filename: 'AndroidManifest.xml',
     relativePath: 'app/src/main/AndroidManifest.xml',
     language: 'xml',
-    layer: '100% Offline Manifest (Play Protect Safe)',
-    summary: 'Declares zero INTERNET permission, zero network sockets, and zero shell/ADB dependencies so Google Play Protect never blocks installation.',
+    layer: 'Bank-Safe Manifest (Loopback-Only Wireless Grant)',
+    summary: 'Declares WRITE_SECURE_SETTINGS and loopback-only INTERNET for one-time 127.0.0.1 Wireless Debugging pairing; zero external servers or telemetry.',
     content: manifestRaw,
     featuredInTabs: true,
   },
@@ -151,8 +173,8 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     filename: 'HotspotController.kt',
     relativePath: 'app/src/main/java/com/autohotspot/app/HotspotController.kt',
     language: 'kotlin',
-    layer: 'Hotspot Controller (Zero HiddenApiBypass)',
-    summary: 'Play-Protect-clean hotspot controller delegating Quick Settings tile toggling to HotspotAccessibilityService with zero hidden API reflection libraries.',
+    layer: 'Hotspot Controller (Bank-Safe JIT + HyperOS)',
+    summary: 'Wraps HotspotAccessibilityService toggles with JustInTimeAccessibilityManager (auto-ON for ~2s, guaranteed OFF in finally when WRITE_SECURE_SETTINGS is granted).',
     content: hotspotControllerRaw,
     featuredInTabs: true,
   },
@@ -171,8 +193,8 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     filename: 'MainActivity.kt',
     relativePath: 'app/src/main/java/com/autohotspot/app/MainActivity.kt',
     language: 'kotlin',
-    layer: 'UI Layer (Jetpack Compose M3)',
-    summary: 'Ocean Blue 3-page UI (Setup, Bluetooth, Status & Logs) with 1-tap Enable/Disable Hotspot button, Android 13+ Restricted Settings App Info helper, and Self-Test runner.',
+    layer: 'Minimalist UI Layer (Jetpack Compose M3)',
+    summary: 'Streamlined Ocean Blue 3-page UI (Setup, Bluetooth, Status) with compact shared 1-tap Hotspot bar, always-on automation, and clean status strip & error logs.',
     content: mainActivityRaw,
     featuredInTabs: true,
   },
@@ -211,8 +233,8 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     filename: 'app/build.gradle.kts',
     relativePath: 'app/build.gradle.kts',
     language: 'kotlin',
-    layer: 'App Gradle Configuration (v3.1.1)',
-    summary: 'Pure AndroidX + Jetpack Compose build with zero libadb-android, zero hiddenapibypass, and dedicated V1+V2 publisher signing.',
+    layer: 'App Gradle Configuration (v3.3.0)',
+    summary: 'AndroidX + Jetpack Compose + libadb-android (localhost 127.0.0.1 Wireless Debugging grant) + dedicated V1+V2 publisher signing.',
     content: appGradleRaw,
     featuredInTabs: true,
   },

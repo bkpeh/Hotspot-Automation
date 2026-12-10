@@ -97,10 +97,43 @@ class HotspotAccessibilityService : AccessibilityService() {
         @Volatile
         private var activeInstance: HotspotAccessibilityService? = null
 
+        private val connectedLock = Object()
+
         private val _fsmStateFlow = MutableStateFlow(FsmState.IDLE)
         val fsmStateFlow: StateFlow<FsmState> = _fsmStateFlow.asStateFlow()
 
         fun isServiceConnected(): Boolean = activeInstance != null
+
+        /**
+         * Blocks cleanly until Android binds [HotspotAccessibilityService] via `onServiceConnected()`
+         * or [timeoutMs] elapses. Used by [JustInTimeAccessibilityManager] for ~2s Bank-Safe mode.
+         */
+        fun awaitServiceConnected(timeoutMs: Long = 2_400L): Boolean {
+            if (activeInstance != null) return true
+            val deadline = System.currentTimeMillis() + timeoutMs
+            synchronized(connectedLock) {
+                while (activeInstance == null) {
+                    val remaining = deadline - System.currentTimeMillis()
+                    if (remaining <= 0L) break
+                    runCatching { connectedLock.wait(remaining) }
+                }
+            }
+            return activeInstance != null
+        }
+
+        /**
+         * Calls Android's built-in `disableSelf()` on the active Accessibility service instance.
+         * Works on Android 7.0+ without special permissions (used for Bank-Safe teardown & 1-tap Pause).
+         */
+        fun requestDisableSelf(): Boolean {
+            val svc = activeInstance ?: return false
+            return runCatching {
+                svc.mainHandler.post {
+                    runCatching { svc.disableSelf() }
+                }
+                true
+            }.getOrDefault(false)
+        }
 
         /**
          * Pure helper matching any of the 5 OEM Hotspot Quick Settings tile labels case-insensitively.
@@ -557,7 +590,10 @@ class HotspotAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        activeInstance = this
+        synchronized(connectedLock) {
+            activeInstance = this
+            connectedLock.notifyAll()
+        }
         transitionTo(FsmState.IDLE)
         Log.i(TAG, "HotspotAccessibilityService connected and ready (FSM = IDLE)")
     }

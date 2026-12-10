@@ -4,7 +4,6 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,12 +21,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,7 +44,8 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.WifiTethering
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,13 +53,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -80,7 +81,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -95,18 +95,18 @@ private val CyanHighlightLight = Color(0xFF7DD3FC)
 private val CyanHighlightMid = Color(0xFF38BDF8)
 private val CyanHighlightDeep = Color(0xFF0096C7)
 
-private val GlassCardBg = Color(0xFF023E73).copy(alpha = 0.52f)
-private val GlassCardBorder = Color(0xFF38BDF8).copy(alpha = 0.55f)
+private val GlassCardBg = Color(0xFF023E73).copy(alpha = 0.50f)
+private val GlassCardBorder = Color(0xFF38BDF8).copy(alpha = 0.48f)
 private val TextPrimaryWhite = Color(0xFFF8FAFC)
 private val TextSecondaryCyan = Color(0xFFBAE6FD)
-private val TextMutedBlue = Color(0xFF7DD3FC).copy(alpha = 0.78f)
+private val TextMutedBlue = Color(0xFF7DD3FC).copy(alpha = 0.72f)
 private val DeepNavyInk = Color(0xFF001D3D)
 private val CoralErrorLight = Color(0xFFFCA5A5)
 
 enum class AppPage(val title: String, val icon: ImageVector) {
     SETUP("Setup", Icons.Outlined.Tune),
     BLUETOOTH("Bluetooth", Icons.Outlined.Bluetooth),
-    STATUS("Status & Logs", Icons.Outlined.History)
+    STATUS("Status", Icons.Outlined.History)
 }
 
 class MainActivity : ComponentActivity() {
@@ -136,12 +136,14 @@ class MainActivity : ComponentActivity() {
 
                 AutoHotspotOceanApp(
                     uiState = uiState,
-                    onToggleAutomation = viewModel::setAutomationEnabled,
                     onSelectDevice = viewModel::selectTargetDevice,
                     onRefresh = viewModel::refreshPermissionsAndBondedDevices,
                     onToggleHotspotNow = viewModel::toggleHotspotNow,
                     onRunInternalTests = viewModel::runInternalSelfTests,
-                    onClearLogs = viewModel::clearLogs
+                    onClearLogs = viewModel::clearLogs,
+                    onGrantBankSafe = viewModel::grantBankSafeViaWirelessDebugging,
+                    onClearBankSafeMsg = viewModel::clearBankSafeStatusMessage,
+                    onPauseAccessibility = viewModel::pauseAccessibilityForBanking
                 )
             }
         }
@@ -169,15 +171,18 @@ fun OceanBlueTheme(content: @Composable () -> Unit) {
 @Composable
 fun AutoHotspotOceanApp(
     uiState: AutoHotspotUiState,
-    onToggleAutomation: (Boolean) -> Unit,
     onSelectDevice: (PairedBluetoothDevice) -> Unit,
     onRefresh: () -> Unit,
     onToggleHotspotNow: () -> Unit,
     onRunInternalTests: () -> Unit,
-    onClearLogs: () -> Unit
+    onClearLogs: () -> Unit,
+    onGrantBankSafe: (String, String, String, () -> Unit) -> Unit,
+    onClearBankSafeMsg: () -> Unit,
+    onPauseAccessibility: () -> Unit
 ) {
     val context = LocalContext.current
     var currentPage by rememberSaveable { mutableStateOf(AppPage.SETUP) }
+    var showBankSafeDialog by rememberSaveable { mutableStateOf(false) }
 
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -219,11 +224,7 @@ fun AutoHotspotOceanApp(
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
-                OceanTopHeader(
-                    currentPage = currentPage,
-                    isAutomationEnabled = uiState.isAutomationEnabled,
-                    isHotspotActive = uiState.isHotspotActive
-                )
+                OceanTopHeader(currentPage = currentPage)
             },
             bottomBar = {
                 OceanBottomNavBar(
@@ -240,15 +241,16 @@ fun AutoHotspotOceanApp(
                     .fillMaxSize()
                     .padding(innerPadding)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 22.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Hero Balance-Style Hotspot Toggle Card (Visible across pages for 1-tap Hotspot control)
-                OceanHotspotHeroCard(
+                // Single compact 1-tap Hotspot Bar shared across all 3 pages
+                OceanCompactHotspotBar(
                     isHotspotActive = uiState.isHotspotActive,
                     isTestingHotspot = uiState.isTestingHotspot,
                     targetDeviceName = uiState.targetDeviceName,
                     isBluetoothConnected = uiState.isTargetBluetoothConnected,
+                    activeDebounceRemainingSec = uiState.activeDebounceRemainingSec,
                     onToggleHotspotNow = onToggleHotspotNow
                 )
 
@@ -256,7 +258,6 @@ fun AutoHotspotOceanApp(
                     AppPage.SETUP -> {
                         SetupSectionPage(
                             uiState = uiState,
-                            onToggleAutomation = onToggleAutomation,
                             onRequestPermissions = requestBluetoothAndNotificationPermissions,
                             onOpenAccessibilitySettings = {
                                 HotspotAccessibilityService.openAccessibilitySettings(context)
@@ -265,7 +266,10 @@ fun AutoHotspotOceanApp(
                                 HotspotAccessibilityService.openAppDetailsForRestrictedSettingsUnlock(context)
                             },
                             onRequestBatteryExemption = { requestIgnoreBatteryOptimizations(context) },
-                            onGoToBluetoothPage = { currentPage = AppPage.BLUETOOTH }
+                            onOpenBankSafeSetup = {
+                                onClearBankSafeMsg()
+                                showBankSafeDialog = true
+                            }
                         )
                     }
 
@@ -281,82 +285,82 @@ fun AutoHotspotOceanApp(
                     AppPage.STATUS -> {
                         StatusAndLogsSectionPage(
                             uiState = uiState,
-                            onToggleHotspotNow = onToggleHotspotNow,
                             onRunInternalTests = onRunInternalTests,
+                            onPauseAccessibility = onPauseAccessibility,
                             onClearLogs = onClearLogs
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
             }
         }
-    }
-}
 
-@Composable
-private fun OceanTopHeader(
-    currentPage: AppPage,
-    isAutomationEnabled: Boolean,
-    isHotspotActive: Boolean
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 22.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = "AutoHotspot",
-                fontSize = 22.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = TextPrimaryWhite
-            )
-            Text(
-                text = currentPage.title,
-                fontSize = 13.sp,
-                color = TextSecondaryCyan
-            )
-        }
-
-        // Circular cyan badge inspired by "SR" avatar badge in theme.jpg
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(CircleShape)
-                .background(
-                    brush = Brush.linearGradient(
-                        colors = listOf(CyanHighlightLight, CyanHighlightDeep)
-                    )
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = if (isHotspotActive) "ON" else if (isAutomationEnabled) "AUTO" else "OFF",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = DeepNavyInk
+        if (showBankSafeDialog) {
+            BankSafeSetupDialog(
+                uiState = uiState,
+                onOpenDeveloperOptions = { WirelessSecureGrantHelper.openDeveloperOptions(context) },
+                onGrant = { pairPort, pairCode, connectPort ->
+                    onGrantBankSafe(pairPort, pairCode, connectPort) {
+                        showBankSafeDialog = false
+                    }
+                },
+                onDismiss = {
+                    if (!uiState.isGrantingBankSafe) {
+                        showBankSafeDialog = false
+                    }
+                }
             )
         }
     }
 }
 
 /**
- * Bright Cyan Gradient Hero Card modeled directly on the "Your Balance / + Top up" card in theme.jpg.
- * Gives the user an ever-present, 1-click button to Enable or Disable Mobile Hotspot inside the app.
+ * Slim single-line top bar with brand title and quiet page label (no redundant status badge).
  */
 @Composable
-private fun OceanHotspotHeroCard(
+private fun OceanTopHeader(currentPage: AppPage) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = "AutoHotspot",
+            fontSize = 20.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = TextPrimaryWhite,
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            text = currentPage.title,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = TextSecondaryCyan,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+/**
+ * Compact Ocean Cyan Hotspot Bar shared across all 3 pages (replaces tall hero card & duplicate button).
+ * Fixed right button width prevents any layout shift when toggling ON / OFF / Working.
+ */
+@Composable
+private fun OceanCompactHotspotBar(
     isHotspotActive: Boolean,
     isTestingHotspot: Boolean,
     targetDeviceName: String,
     isBluetoothConnected: Boolean,
+    activeDebounceRemainingSec: Int?,
     onToggleHotspotNow: () -> Unit
 ) {
-    val cardBrush = Brush.horizontalGradient(
+    val barBrush = Brush.horizontalGradient(
         colors = listOf(
             Color(0xFF7DD3FC),
             Color(0xFF38BDF8),
@@ -364,116 +368,77 @@ private fun OceanHotspotHeroCard(
         )
     )
 
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(brush = cardBrush)
-            .padding(horizontal = 22.dp, vertical = 20.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(brush = barBrush)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "Mobile Hotspot",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = DeepNavyInk.copy(alpha = 0.8f)
-                )
-                Text(
-                    text = if (isHotspotActive) "ACTIVE" else "INACTIVE",
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = DeepNavyInk,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Bluetooth,
-                        contentDescription = null,
-                        tint = DeepNavyInk,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = when {
-                            targetDeviceName.isBlank() -> "No device selected"
-                            isBluetoothConnected -> "$targetDeviceName • Connected"
-                            else -> "$targetDeviceName • Waiting"
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = DeepNavyInk.copy(alpha = 0.85f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            // Vertical divider inside hero card (fixed position because action column has fixed width)
-            Box(
-                modifier = Modifier
-                    .padding(horizontal = 14.dp)
-                    .width(1.dp)
-                    .height(64.dp)
-                    .background(DeepNavyInk.copy(alpha = 0.22f))
+            Text(
+                text = if (isHotspotActive) "Hotspot ON" else "Hotspot OFF",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = DeepNavyInk,
+                maxLines = 1,
+                softWrap = false
             )
+            Text(
+                text = when {
+                    activeDebounceRemainingSec != null -> "Turning OFF in ${activeDebounceRemainingSec}s"
+                    targetDeviceName.isBlank() -> "No Bluetooth device"
+                    isBluetoothConnected -> "$targetDeviceName · Connected"
+                    else -> "$targetDeviceName · Waiting"
+                },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = DeepNavyInk.copy(alpha = 0.82f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
 
-            // 1-Tap Enable / Disable Hotspot Action Button (fixed 76dp width prevents horizontal shift)
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .width(76.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(enabled = !isTestingHotspot) { onToggleHotspotNow() }
-                    .padding(vertical = 4.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(DeepNavyInk),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isTestingHotspot) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = CyanHighlightLight,
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.PowerSettingsNew,
-                            contentDescription = "Toggle Hotspot",
-                            tint = CyanHighlightLight,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
+        Spacer(modifier = Modifier.width(12.dp))
+
+        // Fixed-size 1-tap Hotspot Toggle button (zero horizontal/vertical shift)
+        Row(
+            modifier = Modifier
+                .width(102.dp)
+                .height(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(DeepNavyInk)
+                .clickable(enabled = !isTestingHotspot) { onToggleHotspotNow() }
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (isTestingHotspot) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    color = CyanHighlightLight,
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.PowerSettingsNew,
+                    contentDescription = "Toggle Hotspot",
+                    tint = CyanHighlightLight,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
-                    text = if (isTestingHotspot) {
-                        "Working..."
-                    } else if (isHotspotActive) {
-                        "Turn OFF"
-                    } else {
-                        "Turn ON"
-                    },
+                    text = if (isHotspotActive) "Turn OFF" else "Turn ON",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = DeepNavyInk,
+                    color = CyanHighlightLight,
                     maxLines = 1,
-                    softWrap = false,
-                    textAlign = TextAlign.Center
+                    softWrap = false
                 )
             }
         }
@@ -481,126 +446,58 @@ private fun OceanHotspotHeroCard(
 }
 
 /**
- * PAGE 1: SETUP SECTION ("Enable what is needed to work" in 3–4 clicks max)
+ * PAGE 1: SETUP SECTION (Single minimalist card with 3 essential items; automation always active)
  */
 @Composable
 private fun SetupSectionPage(
     uiState: AutoHotspotUiState,
-    onToggleAutomation: (Boolean) -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenRestrictedSettingsUnlock: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
-    onGoToBluetoothPage: () -> Unit
+    onOpenBankSafeSetup: () -> Unit
 ) {
     val btAndNotifReady = !uiState.missingRequirements.contains(MissingRequirement.BLUETOOTH_CONNECT) &&
         !uiState.missingRequirements.contains(MissingRequirement.POST_NOTIFICATIONS)
     val engineReady = !uiState.missingRequirements.contains(MissingRequirement.HOTSPOT_ENGINE)
     val batteryReady = !uiState.missingRequirements.contains(MissingRequirement.BATTERY_OPTIMIZATION)
 
-    // Master Automation Switch Card (fixed single-line text so toggling never shifts height)
     OceanGlassCard {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clickable { onToggleAutomation(!uiState.isAutomationEnabled) },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = "Auto-Hotspot on Bluetooth",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TextPrimaryWhite,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = if (uiState.isAutomationEnabled) {
-                        "Enabled • Auto toggles Hotspot"
-                    } else {
-                        "Paused • Tap switch to enable"
-                    },
-                    fontSize = 13.sp,
-                    color = TextSecondaryCyan,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Switch(
-                checked = uiState.isAutomationEnabled,
-                onCheckedChange = onToggleAutomation,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = DeepNavyInk,
-                    checkedTrackColor = CyanHighlightLight,
-                    uncheckedThumbColor = TextSecondaryCyan,
-                    uncheckedTrackColor = OceanDeepBlue
-                )
-            )
-        }
-    }
-
-    Text(
-        text = "Quick Setup Checklist",
-        fontSize = 16.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = TextPrimaryWhite,
-        modifier = Modifier.padding(top = 4.dp)
-    )
-
-    OceanGlassCard {
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            // Item 1: Bluetooth & Notifications Permission
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             SetupStepRow(
                 stepNumber = "1",
-                title = "Bluetooth & Alerts Access",
-                subtitle = if (btAndNotifReady) {
-                    "Granted and ready"
-                } else {
-                    "Allow AutoHotspot to detect your car Bluetooth"
-                },
+                title = "Bluetooth & Alerts",
+                subtitle = if (btAndNotifReady) "Granted" else "Detect Bluetooth connection",
                 isDone = btAndNotifReady,
-                actionLabel = "Enable",
                 onAction = onRequestPermissions
             )
 
             OceanHairlineDivider()
 
-            // Item 2: HotspotAccessibilityService Quick Settings Tile FSM (Play Protect Clean - Scoped to SystemUI)
-            val engineSubtitle = if (uiState.isAccessibilityEnabled) {
-                "Quick Settings FSM Active • 5s timeout & 3s circuit breaker"
-            } else {
-                "Enable AutoHotspot in Accessibility Settings (toggles Quick Settings tile)"
-            }
-
             SetupStepRow(
                 stepNumber = "2",
-                title = "Accessibility Hotspot Engine",
-                subtitle = engineSubtitle,
+                title = "Accessibility Engine",
+                subtitle = when {
+                    uiState.isBankSafeModeActive -> "On-demand · OFF while idle"
+                    uiState.isAccessibilityEnabled -> "Active"
+                    else -> "Toggle Hotspot automatically"
+                },
                 isDone = engineReady,
-                actionLabel = "Enable",
                 onAction = onOpenAccessibilitySettings
             )
 
-            // Android 13–15 helper link if the OS shows "Restricted setting" on sideloaded APKs
             if (!engineReady && uiState.isAndroid13OrNewer) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable { onOpenRestrictedSettingsUnlock() }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Android 13+ 'Restricted setting'? Tap to allow in App Info (⋮)",
+                        text = "Restricted setting? Allow in App Info",
                         fontSize = 11.sp,
                         color = CyanHighlightLight,
                         maxLines = 1,
@@ -610,54 +507,169 @@ private fun SetupSectionPage(
                     Text(
                         text = "App Info →",
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimaryWhite
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimaryWhite,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
 
             OceanHairlineDivider()
 
-            // Item 3: Background Battery Optimization
             SetupStepRow(
                 stepNumber = "3",
-                title = "Background Reliability",
-                subtitle = if (batteryReady) {
-                    "Unrestricted background battery enabled"
-                } else {
-                    "Prevent phone from putting AutoHotspot to sleep"
-                },
+                title = "Background Battery",
+                subtitle = if (batteryReady) "Unrestricted" else "Keep running in background",
                 isDone = batteryReady,
-                actionLabel = "Enable",
                 onAction = onRequestBatteryExemption
             )
+
+            if (uiState.isWirelessDebuggingSupported) {
+                OceanHairlineDivider()
+
+                SetupStepRow(
+                    stepNumber = "4",
+                    title = "Bank-Safe Mode",
+                    subtitle = if (uiState.isBankSafeModeActive) {
+                        "Auto-OFF for banking apps"
+                    } else {
+                        "Auto-enable 2s only on toggle"
+                    },
+                    isDone = uiState.isBankSafeModeActive,
+                    onAction = onOpenBankSafeSetup
+                )
+            }
         }
     }
+}
 
-    // Bottom CTA pill button (single-line truncated so device name never changes button height)
-    OutlinedButton(
-        onClick = onGoToBluetoothPage,
-        shape = RoundedCornerShape(50),
-        border = BorderStroke(1.5.dp, CyanHighlightMid),
-        colors = ButtonDefaults.outlinedButtonColors(
-            contentColor = TextPrimaryWhite
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(52.dp)
-    ) {
-        Text(
-            text = if (uiState.targetDeviceName.isNotBlank()) {
-                "Target: ${uiState.targetDeviceName}"
-            } else {
-                "Next: Select Bluetooth Device"
-            },
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
+@Composable
+private fun BankSafeSetupDialog(
+    uiState: AutoHotspotUiState,
+    onOpenDeveloperOptions: () -> Unit,
+    onGrant: (pairPort: String, pairCode: String, connectPort: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var pairCode by rememberSaveable { mutableStateOf("") }
+    var pairPort by rememberSaveable { mutableStateOf("") }
+    var connectPort by rememberSaveable { mutableStateOf("") }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = CyanHighlightMid,
+        unfocusedBorderColor = GlassCardBorder,
+        focusedTextColor = TextPrimaryWhite,
+        unfocusedTextColor = TextPrimaryWhite,
+        focusedLabelColor = CyanHighlightLight,
+        unfocusedLabelColor = TextSecondaryCyan,
+        cursorColor = CyanHighlightLight
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = OceanDeepBlue,
+        titleContentColor = TextPrimaryWhite,
+        textContentColor = TextSecondaryCyan,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Text(
+                text = "Bank-Safe Mode (1-Time)",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (uiState.isXiaomiHyperOs) {
+                        "1. Turn ON Wireless debugging & USB debugging (Security settings) in Developer Options.\n2. Open Pair device with pairing code in split-screen.\n3. Enter the 6-digit code & port below."
+                    } else {
+                        "1. Turn ON Wireless debugging in Developer Options.\n2. Tap Pair device with pairing code in split-screen.\n3. Enter the 6-digit code & port below."
+                    },
+                    fontSize = 12.sp,
+                    color = TextSecondaryCyan,
+                    lineHeight = 17.sp
+                )
+
+                OutlinedButton(
+                    onClick = onOpenDeveloperOptions,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CyanHighlightMid),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CyanHighlightLight),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(text = "Open Developer Options", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                OutlinedTextField(
+                    value = pairCode,
+                    onValueChange = { pairCode = it.filter { ch -> ch.isDigit() }.take(6) },
+                    label = { Text("6-Digit Pairing Code", fontSize = 12.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = pairPort,
+                    onValueChange = { pairPort = it.filter { ch -> ch.isDigit() }.take(5) },
+                    label = { Text("Pairing Port (e.g. 37123)", fontSize = 12.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = connectPort,
+                    onValueChange = { connectPort = it.filter { ch -> ch.isDigit() }.take(5) },
+                    label = { Text("Connect Port (optional)", fontSize = 12.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (uiState.bankSafeStatusMessage.isNotBlank()) {
+                    Text(
+                        text = uiState.bankSafeStatusMessage,
+                        fontSize = 12.sp,
+                        color = if (uiState.isBankSafeModeActive) CyanHighlightLight else CoralErrorLight
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onGrant(pairPort, pairCode, connectPort) },
+                enabled = !uiState.isGrantingBankSafe && pairCode.length == 6 && pairPort.isNotBlank(),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = CyanHighlightMid,
+                    contentColor = DeepNavyInk
+                )
+            ) {
+                if (uiState.isGrantingBankSafe) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = DeepNavyInk,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Text(text = "Grant", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !uiState.isGrantingBankSafe
+            ) {
+                Text(text = "Cancel", fontSize = 13.sp, color = TextSecondaryCyan)
+            }
+        }
+    )
 }
 
 @Composable
@@ -666,24 +678,23 @@ private fun SetupStepRow(
     title: String,
     subtitle: String,
     isDone: Boolean,
-    actionLabel: String,
     onAction: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp),
+            .height(48.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
                     .background(
                         brush = Brush.linearGradient(
@@ -696,7 +707,7 @@ private fun SetupStepRow(
                     )
                     .border(
                         width = 1.dp,
-                        color = CyanHighlightMid.copy(alpha = 0.6f),
+                        color = CyanHighlightMid.copy(alpha = 0.55f),
                         shape = CircleShape
                     ),
                 contentAlignment = Alignment.Center
@@ -706,22 +717,22 @@ private fun SetupStepRow(
                         imageVector = Icons.Outlined.Check,
                         contentDescription = "Ready",
                         tint = DeepNavyInk,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 } else {
                     Text(
                         text = stepNumber,
-                        fontSize = 14.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimaryWhite
                     )
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = title,
-                    fontSize = 15.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = TextPrimaryWhite,
                     maxLines = 1,
@@ -731,26 +742,25 @@ private fun SetupStepRow(
                     text = subtitle,
                     fontSize = 12.sp,
                     color = TextSecondaryCyan,
-                    minLines = 2,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        Spacer(modifier = Modifier.width(12.dp))
+        Spacer(modifier = Modifier.width(10.dp))
 
-        // Fixed-width, fixed-height right slot guarantees zero horizontal or vertical shift
+        // Fixed right slot prevents layout shift when toggling between Enable and Ready
         Box(
             modifier = Modifier
-                .width(88.dp)
-                .height(40.dp),
+                .width(78.dp)
+                .height(36.dp),
             contentAlignment = Alignment.Center
         ) {
             if (isDone) {
                 Text(
                     text = "Ready",
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = CyanHighlightLight,
                     maxLines = 1,
@@ -760,15 +770,16 @@ private fun SetupStepRow(
             } else {
                 OutlinedButton(
                     onClick = onAction,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, CyanHighlightMid),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = TextPrimaryWhite
                     ),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     Text(
-                        text = actionLabel,
+                        text = "Enable",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -781,7 +792,7 @@ private fun SetupStepRow(
 }
 
 /**
- * PAGE 2: BLUETOOTH DEVICE SELECTION SECTION (Styled after the "Cards" screen in theme.jpg)
+ * PAGE 2: BLUETOOTH DEVICE SELECTION SECTION (Direct paired list with no redundant showcase card)
  */
 @Composable
 private fun BluetoothSectionPage(
@@ -790,108 +801,37 @@ private fun BluetoothSectionPage(
     onRefreshDevices: () -> Unit,
     onOpenSystemBluetooth: () -> Unit
 ) {
-    val hasSelection = uiState.targetDeviceAddress.isNotBlank()
-
-    // Active Target Bluetooth Showcase Card (Modeled after the "BANK NAME / 1234 5678..." card in theme.jpg)
-    OceanGlassCard {
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            brush = Brush.linearGradient(
-                                colors = listOf(CyanHighlightLight, CyanHighlightDeep)
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Bluetooth,
-                        contentDescription = null,
-                        tint = DeepNavyInk,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Text(
-                    text = if (uiState.isTargetBluetoothConnected) "CONNECTED" else "TARGET DEVICE",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = CyanHighlightLight
-                )
-            }
-
-            Text(
-                text = if (hasSelection) {
-                    uiState.targetDeviceAddress.replace(":", "  ")
-                } else {
-                    "--  --  --  --  --  --"
-                },
-                fontSize = 19.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.SemiBold,
-                color = TextPrimaryWhite,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (hasSelection) uiState.targetDeviceName else "Tap a paired device below",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = TextSecondaryCyan,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Icon(
-                    imageVector = Icons.Outlined.WifiTethering,
-                    contentDescription = null,
-                    tint = CyanHighlightLight,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-    }
-
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(32.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "Paired Bluetooth Devices",
-            fontSize = 16.sp,
+            text = "Paired Devices",
+            fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             color = TextPrimaryWhite
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = onRefreshDevices) {
-                Icon(
-                    imageVector = Icons.Outlined.Refresh,
-                    contentDescription = "Refresh",
-                    tint = CyanHighlightLight,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = "Refresh",
-                    fontSize = 13.sp,
-                    color = CyanHighlightLight
-                )
-            }
+        TextButton(
+            onClick = onRefreshDevices,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Refresh,
+                contentDescription = "Refresh",
+                tint = CyanHighlightLight,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "Refresh",
+                fontSize = 12.sp,
+                color = CyanHighlightLight,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 
@@ -900,52 +840,47 @@ private fun BluetoothSectionPage(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 12.dp),
+                    .padding(vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "No paired Bluetooth devices found",
-                    fontSize = 15.sp,
+                    text = "No paired devices found",
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = TextPrimaryWhite
                 )
-                Text(
-                    text = "Grant Bluetooth permission or pair your vehicle in Android Bluetooth Settings.",
-                    fontSize = 12.sp,
-                    color = TextSecondaryCyan
-                )
                 OutlinedButton(
                     onClick = onOpenSystemBluetooth,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, CyanHighlightMid),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimaryWhite)
                 ) {
-                    Text(text = "Open Bluetooth Settings")
+                    Text(text = "Bluetooth Settings", fontSize = 12.sp)
                 }
             }
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 uiState.pairedDevices.forEachIndexed { index, device ->
                     val isSelected = device.address.equals(uiState.targetDeviceAddress, ignoreCase = true)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(56.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .height(52.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { onSelectDevice(device) }
-                            .padding(horizontal = 4.dp),
+                            .padding(horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(
                             modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(34.dp)
                                     .clip(CircleShape)
                                     .background(
                                         brush = Brush.linearGradient(
@@ -962,14 +897,14 @@ private fun BluetoothSectionPage(
                                     imageVector = if (isSelected) Icons.Outlined.Check else Icons.Outlined.Bluetooth,
                                     contentDescription = null,
                                     tint = if (isSelected) DeepNavyInk else CyanHighlightLight,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
 
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Text(
                                     text = device.name,
-                                    fontSize = 15.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = TextPrimaryWhite,
                                     maxLines = 1,
@@ -977,7 +912,7 @@ private fun BluetoothSectionPage(
                                 )
                                 Text(
                                     text = device.address,
-                                    fontSize = 12.sp,
+                                    fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace,
                                     color = TextSecondaryCyan,
                                     maxLines = 1,
@@ -986,14 +921,14 @@ private fun BluetoothSectionPage(
                             }
                         }
 
-                        // Fixed width label box so "Selected" vs "Select" never nudges left column
+                        // Fixed width label prevents horizontal jitter on selection
                         Box(
-                            modifier = Modifier.width(72.dp),
+                            modifier = Modifier.width(66.dp),
                             contentAlignment = Alignment.CenterEnd
                         ) {
                             Text(
                                 text = if (isSelected) "Selected" else "Select",
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (isSelected) CyanHighlightLight else TextMutedBlue,
                                 maxLines = 1,
@@ -1012,146 +947,138 @@ private fun BluetoothSectionPage(
 }
 
 /**
- * PAGE 3: STATUS DISPLAY & ERROR LOGS SECTION (Styled after "History Transaction" in theme.jpg)
+ * PAGE 3: STATUS & LOGS SECTION (Compact 3-column status strip + clean event & error logs)
  */
 @Composable
 private fun StatusAndLogsSectionPage(
     uiState: AutoHotspotUiState,
-    onToggleHotspotNow: () -> Unit,
     onRunInternalTests: () -> Unit,
+    onPauseAccessibility: () -> Unit,
     onClearLogs: () -> Unit
 ) {
-    // Live Summary Metrics Card
+    // Compact 3-Column Status Strip + 1-line latest event note
     OceanGlassCard {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            StatusRowItem(
-                label = "Hotspot State",
-                value = if (uiState.isHotspotActive) "ON" else "OFF",
-                highlight = uiState.isHotspotActive
-            )
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CompactStatusCell(
+                    label = "Hotspot",
+                    value = if (uiState.isHotspotActive) "ON" else "OFF",
+                    highlight = uiState.isHotspotActive,
+                    modifier = Modifier.weight(1f)
+                )
+                CompactStatusCell(
+                    label = "Bluetooth",
+                    value = when {
+                        uiState.targetDeviceAddress.isBlank() -> "None"
+                        uiState.isTargetBluetoothConnected -> "Connected"
+                        else -> "Waiting"
+                    },
+                    highlight = uiState.isTargetBluetoothConnected,
+                    modifier = Modifier.weight(1f)
+                )
+                CompactStatusCell(
+                    label = "Engine",
+                    value = when {
+                        uiState.isBankSafeModeActive -> "Bank-Safe"
+                        uiState.isAccessibilityEnabled -> "Ready"
+                        else -> "Setup"
+                    },
+                    highlight = uiState.isBankSafeModeActive || uiState.isAccessibilityEnabled,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
             OceanHairlineDivider()
-            StatusRowItem(
-                label = "Bluetooth Link",
-                value = when {
-                    uiState.targetDeviceName.isBlank() -> "Not selected"
-                    uiState.isTargetBluetoothConnected -> "Connected (${uiState.targetDeviceName})"
-                    else -> "Disconnected (${uiState.targetDeviceName})"
-                },
-                highlight = uiState.isTargetBluetoothConnected
-            )
-            OceanHairlineDivider()
-            StatusRowItem(
-                label = "Control Engine",
-                value = if (uiState.isAccessibilityEnabled) {
-                    "Accessibility FSM (${uiState.fsmState.name})"
-                } else {
-                    "Setup Needed"
-                },
-                highlight = uiState.isAccessibilityEnabled
-            )
-            OceanHairlineDivider()
+
             Text(
                 text = uiState.lastEventMessage,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 color = TextSecondaryCyan,
-                minLines = 2,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
     }
 
-    // Explicit Full-Width Enable / Disable Hotspot Button + Internal Self-Test Button
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Button(
-            onClick = onToggleHotspotNow,
-            enabled = !uiState.isTestingHotspot,
-            shape = RoundedCornerShape(50),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = CyanHighlightMid,
-                contentColor = DeepNavyInk
-            ),
-            modifier = Modifier
-                .weight(1f)
-                .height(50.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.PowerSettingsNew,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = when {
-                    uiState.isTestingHotspot -> "Toggling..."
-                    uiState.isHotspotActive -> "Disable Hotspot"
-                    else -> "Enable Hotspot"
-                },
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
-
-        OutlinedButton(
-            onClick = onRunInternalTests,
-            shape = RoundedCornerShape(50),
-            border = BorderStroke(1.5.dp, CyanHighlightMid),
-            colors = ButtonDefaults.outlinedButtonColors(
-                contentColor = TextPrimaryWhite
-            ),
-            modifier = Modifier.height(50.dp)
-        ) {
-            Text(
-                text = "Self-Test",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
-    }
-
-    // Activity & Error Logs Header (fixed height so Clear button appearing/disappearing never shifts logs)
+    // Compact Logs Header with inline Pause (when non-Bank-Safe), Self-Test & Clear actions
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(36.dp),
+            .height(32.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "Activity & Error Logs",
-            fontSize = 16.sp,
+            text = "Logs",
+            fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             color = TextPrimaryWhite
         )
-        if (uiState.logs.isNotEmpty() || uiState.stageTrace.isNotEmpty()) {
-            TextButton(onClick = onClearLogs) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (!uiState.isBankSafeModeActive && uiState.isAccessibilityEnabled) {
+                TextButton(
+                    onClick = onPauseAccessibility,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        text = "Pause",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = CoralErrorLight,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            TextButton(
+                onClick = onRunInternalTests,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+            ) {
                 Text(
-                    text = "Clear",
-                    fontSize = 13.sp,
-                    color = CyanHighlightLight
+                    text = "Self-Test",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = CyanHighlightLight,
+                    maxLines = 1,
+                    softWrap = false
                 )
+            }
+            if (uiState.logs.isNotEmpty()) {
+                TextButton(
+                    onClick = onClearLogs,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        text = "Clear",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = TextSecondaryCyan,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
     }
 
-    // Error & Activity Logs Container (Modeled after "History Transaction" in theme.jpg)
+    // Clean Error & Event Logs List
     OceanGlassCard {
-        if (uiState.logs.isEmpty() && uiState.stageTrace.isEmpty()) {
+        if (uiState.logs.isEmpty()) {
             Text(
-                text = "No error logs or events recorded yet. Tap 'Enable Mobile Hotspot' above to test.",
+                text = "No events yet.",
                 fontSize = 13.sp,
                 color = TextSecondaryCyan,
-                modifier = Modifier.padding(vertical = 8.dp)
+                modifier = Modifier.padding(vertical = 4.dp)
             )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 uiState.logs.forEachIndexed { index, item ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1161,11 +1088,11 @@ private fun StatusAndLogsSectionPage(
                         Row(
                             modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(28.dp)
                                     .clip(CircleShape)
                                     .background(
                                         brush = Brush.linearGradient(
@@ -1182,21 +1109,25 @@ private fun StatusAndLogsSectionPage(
                                     imageVector = if (item.isError) Icons.Outlined.ErrorOutline else Icons.Outlined.Check,
                                     contentDescription = null,
                                     tint = if (item.isError) TextPrimaryWhite else DeepNavyInk,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
 
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = item.title,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (item.isError) CoralErrorLight else TextPrimaryWhite
+                                    color = if (item.isError) CoralErrorLight else TextPrimaryWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = item.detail,
                                     fontSize = 12.sp,
-                                    color = TextSecondaryCyan
+                                    color = TextSecondaryCyan,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -1212,27 +1143,8 @@ private fun StatusAndLogsSectionPage(
                         )
                     }
 
-                    if (index < uiState.logs.lastIndex || uiState.stageTrace.isNotEmpty()) {
+                    if (index < uiState.logs.lastIndex) {
                         OceanHairlineDivider()
-                    }
-                }
-
-                if (uiState.stageTrace.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Diagnostic Trace:",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = CyanHighlightLight
-                        )
-                        uiState.stageTrace.forEach { line ->
-                            Text(
-                                text = "• $line",
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = TextSecondaryCyan
-                            )
-                        }
                     }
                 }
             }
@@ -1241,42 +1153,38 @@ private fun StatusAndLogsSectionPage(
 }
 
 @Composable
-private fun StatusRowItem(
+private fun CompactStatusCell(
     label: String,
     value: String,
-    highlight: Boolean
+    highlight: Boolean,
+    modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(24.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Text(
             text = label,
-            fontSize = 14.sp,
+            fontSize = 11.sp,
             color = TextSecondaryCyan,
             maxLines = 1,
             softWrap = false
         )
-        Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = value,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             color = if (highlight) CyanHighlightLight else TextPrimaryWhite,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(1f)
+            softWrap = false
         )
     }
 }
 
 /**
  * Minimalist 3-Tab Bottom Navigation Bar with equal 1/3 tab widths and overlay count badges
- * so icons and labels never shift horizontally when status counts change.
+ * so icons and labels never shift horizontally when counts change.
  */
 @Composable
 private fun OceanBottomNavBar(
@@ -1299,7 +1207,7 @@ private fun OceanBottomNavBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AppPage.entries.forEach { page ->
@@ -1312,24 +1220,24 @@ private fun OceanBottomNavBar(
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { onSelectPage(page) }
                             .padding(vertical = 6.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .width(44.dp)
-                                .height(26.dp),
+                                .width(42.dp)
+                                .height(24.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = page.icon,
                                 contentDescription = page.title,
                                 tint = if (selected) CyanHighlightLight else TextSecondaryCyan.copy(alpha = 0.55f),
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                             if (badgeText != null) {
                                 Text(
@@ -1363,14 +1271,14 @@ private fun OceanGlassCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(GlassCardBg)
             .border(
                 width = 1.dp,
                 color = GlassCardBorder,
-                shape = RoundedCornerShape(20.dp)
+                shape = RoundedCornerShape(18.dp)
             )
-            .padding(horizontal = 18.dp, vertical = 16.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
         content()
     }
@@ -1380,29 +1288,8 @@ private fun OceanGlassCard(
 private fun OceanHairlineDivider() {
     HorizontalDivider(
         thickness = 1.dp,
-        color = GlassCardBorder.copy(alpha = 0.35f)
+        color = GlassCardBorder.copy(alpha = 0.30f)
     )
-}
-
-private fun hasNotificationPermission(context: Context): Boolean {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
-    } else {
-        true
-    }
-}
-
-private fun openWriteSettingsScreen(context: Context) {
-    val intent = Intent(
-        Settings.ACTION_MANAGE_WRITE_SETTINGS,
-        Uri.parse("package:${context.packageName}")
-    ).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    runCatching { context.startActivity(intent) }
 }
 
 @SuppressLint("BatteryLife")

@@ -27,8 +27,8 @@ android {
         applicationId = "com.autohotspot.app"
         minSdk = 26 // Android 8.0 Oreo through Android 15 (API 26–35)
         targetSdk = 35 // Android 15
-        versionCode = 9
-        versionName = "3.1.1"
+        versionCode = 11
+        versionName = "3.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -121,6 +121,10 @@ dependencies {
 
     // Kotlin Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // One-time phone-only Wireless Debugging (127.0.0.1) self-grant for Bank-Safe WRITE_SECURE_SETTINGS
+    implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
+    implementation("org.conscrypt:conscrypt-android:2.5.3")
 
     // Unit Test Suite for automated internal verification
     testImplementation("junit:junit:4.13.2")

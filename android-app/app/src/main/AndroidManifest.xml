@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Custom signature-level permission protecting internal service control intents -->
     <permission
@@ -7,7 +8,13 @@
         android:protectionLevel="signature" />
     <uses-permission android:name="com.autohotspot.app.permission.INTERNAL_CONTROL" />
 
-    <!-- 100% Offline Architecture (Play Protect Safe): Zero network permissions or shell dependencies -->
+    <!-- Bank-Safe Just-In-Time Accessibility: toggles our own AccessibilityService ON for ~2s only during hotspot toggle -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!-- Strictly loopback (127.0.0.1) for one-time phone-only Wireless Debugging self-grant on Android 11+ -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Bluetooth Permissions (Legacy API 26-30 + Modern API 31+) -->
     <uses-permission
