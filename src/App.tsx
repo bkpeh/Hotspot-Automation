@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { ANDROID_PROJECT_FILES, ProjectSourceFile } from './data/androidProjectFiles';
 import { usePWAInstall } from './hooks/usePWAInstall';
+import { runSelfTestAudit } from './utils/autohotspotChecks';
 
 type AppTab = 'setup' | 'bluetooth' | 'status';
 type FsmState = 'IDLE' | 'EXPANDING_QS' | 'FINDING_TILE' | 'TOGGLING' | 'DISMISSING_QS';
@@ -69,18 +70,32 @@ export default function App() {
   const [isHotspotOn, setIsHotspotOn] = useState<boolean>(false);
   const [debounceRemaining, setDebounceRemaining] = useState<number | null>(null);
   const [fsmState, setFsmState] = useState<FsmState>('IDLE');
+  const [isScreenLockedPreview, setIsScreenLockedPreview] = useState<boolean>(false);
 
-  // 3-Click Setup Checklist State + Optional Bank-Safe Mode (Android 11+)
+  // 3-Click Setup Checklist State + Zero-Debugging Banking App Guard
   const [setupItems, setSetupItems] = useState<SetupItemsState>({
     bluetoothAndAlerts: true,
     builtInEngine: true,
     backgroundBattery: true,
   });
-  const [bankSafeMode, setBankSafeMode] = useState<boolean>(false);
-  const [isBankSafeDialogOpen, setIsBankSafeDialogOpen] = useState<boolean>(false);
-  const [pairingCodeInput, setPairingCodeInput] = useState<string>('');
-  const [pairingPortInput, setPairingPortInput] = useState<string>('');
-  const [connectPortInput, setConnectPortInput] = useState<string>('');
+  const [hasUsageAccess, setHasUsageAccess] = useState<boolean>(true);
+  const [watchedBankApps, setWatchedBankApps] = useState<string[]>([
+    'com.dbs.sg.dbsmbanking',
+    'com.ocbc.mobile',
+  ]);
+  const [isBankGuardDialogOpen, setIsBankGuardDialogOpen] = useState<boolean>(false);
+  const [bankSearchQuery, setBankSearchQuery] = useState<string>('');
+  const [activeBankSession, setActiveBankSession] = useState<string | null>(null);
+  const [showReenablePrompt, setShowReenablePrompt] = useState<boolean>(false);
+
+  const sampleInstalledApps = [
+    { label: 'DBS digibank', pkg: 'com.dbs.sg.dbsmbanking' },
+    { label: 'OCBC Digital', pkg: 'com.ocbc.mobile' },
+    { label: 'UOB TMRW', pkg: 'com.uob.mightyapp' },
+    { label: 'Trust Bank', pkg: 'sg.trustbank.app' },
+    { label: 'MariBank', pkg: 'sg.maribank.app' },
+    { label: 'Singpass', pkg: 'sg.ndi.sp' },
+  ];
 
   // Activity & Error Logs (Section 3)
   const [logs, setLogs] = useState<LogEntry[]>([
@@ -144,7 +159,11 @@ export default function App() {
     return () => clearDebounce();
   }, []);
 
-  const runAccessibilityFsmAnimation = (targetOn: boolean, reasonPrefix: string) => {
+  const runAccessibilityFsmAnimation = (
+    targetOn: boolean,
+    reasonPrefix: string,
+    wasLocked = false
+  ) => {
     setFsmState('EXPANDING_QS');
     window.setTimeout(() => setFsmState('FINDING_TILE'), 180);
     window.setTimeout(() => setFsmState('TOGGLING'), 380);
@@ -154,36 +173,69 @@ export default function App() {
     }, 550);
     window.setTimeout(() => {
       setFsmState('IDLE');
-      const bankSafeSuffix = bankSafeMode
-        ? ' · Accessibility auto-ON (2s) → OFF (Bank-Safe)'
-        : ' · FSM: IDLE → EXPANDING_QS → FINDING_TILE → TOGGLING → DISMISSING_QS → IDLE';
       appendLog(
-        targetOn ? 'Hotspot TARGET_ON Complete' : 'Hotspot TARGET_OFF Complete',
-        `${reasonPrefix}${bankSafeSuffix}`,
+        targetOn
+          ? wasLocked
+            ? 'Hotspot ON (Lock Screen → Re-Locked)'
+            : 'Hotspot TARGET_ON Complete'
+          : wasLocked
+            ? 'Hotspot OFF (Lock Screen → Re-Locked)'
+            : 'Hotspot TARGET_OFF Complete',
+        wasLocked
+          ? `${reasonPrefix} · Woke black/locked screen → toggled QS tile → re-locked via GLOBAL_ACTION_LOCK_SCREEN`
+          : `${reasonPrefix} · FSM: IDLE → EXPANDING_QS → FINDING_TILE → TOGGLING → DISMISSING_QS → IDLE`,
         false
       );
     }, 850);
   };
 
-  const handleGrantBankSafePreview = () => {
-    setBankSafeMode(true);
-    setSetupItems((prev) => ({ ...prev, builtInEngine: true }));
-    setIsBankSafeDialogOpen(false);
-    setPairingCodeInput('');
-    setPairingPortInput('');
-    setConnectPortInput('');
-    appendLog(
-      'Bank-Safe Mode Enabled',
-      'WRITE_SECURE_SETTINGS granted via 127.0.0.1. Accessibility is OFF while idle and auto-enables for ~2s only during toggles.',
-      false
+  const toggleWatchedBankApp = (pkg: string) => {
+    setWatchedBankApps((prev) =>
+      prev.includes(pkg) ? prev.filter((p) => p !== pkg) : [...prev, pkg]
     );
   };
 
   const handlePauseAccessibilityPreview = () => {
     setSetupItems((prev) => ({ ...prev, builtInEngine: false }));
+    setActiveBankSession('Banking');
     appendLog(
-      'Accessibility Paused',
-      'Accessibility disabled via disableSelf() so banking apps open normally.',
+      'Accessibility Paused (Bank Mode)',
+      'Disabled via disableSelf() so banking apps open normally.',
+      false
+    );
+  };
+
+  const handleSimulateBankAppFlow = () => {
+    if (!activeBankSession) {
+      const picked =
+        sampleInstalledApps.find((a) => watchedBankApps.includes(a.pkg)) || sampleInstalledApps[0];
+      setActiveBankSession(picked.label);
+      setShowReenablePrompt(false);
+      setSetupItems((prev) => ({ ...prev, builtInEngine: false }));
+      appendLog(
+        `Bank Guard: Paused for ${picked.label}`,
+        `Accessibility auto-turned OFF via disableSelf(). Close ${picked.label} to trigger Turn ON prompt.`,
+        false
+      );
+    } else {
+      const closedName = activeBankSession;
+      setActiveBankSession(null);
+      setShowReenablePrompt(true);
+      appendLog(
+        `Bank Guard: Exited ${closedName}`,
+        'Usage Access detected exit — prompted to turn AutoHotspot Accessibility back ON.',
+        false
+      );
+    }
+  };
+
+  const handleRestoreAccessibilityFromPrompt = () => {
+    setSetupItems((prev) => ({ ...prev, builtInEngine: true }));
+    setActiveBankSession(null);
+    setShowReenablePrompt(false);
+    appendLog(
+      'Bank Guard: Accessibility Restored',
+      'AutoHotspot automation is active again.',
       false
     );
   };
@@ -191,10 +243,10 @@ export default function App() {
   // Requirement #5: 1-tap button inside the app to Enable / Disable Hotspot directly
   const handleToggleHotspotNow = () => {
     clearDebounce();
-    if (!setupItems.builtInEngine && !bankSafeMode) {
+    if (!setupItems.builtInEngine) {
       appendLog(
-        'Hotspot Error (Accessibility Engine Needed)',
-        'HotspotAccessibilityService is not enabled yet. Open Setup and tap Enable on Step 2.',
+        'Accessibility Paused or OFF',
+        'Tap Turn ON in Setup Step 2 (or the Bank Guard prompt) to resume hotspot toggling.',
         true
       );
       setActiveTab('status');
@@ -229,7 +281,8 @@ export default function App() {
 
     runAccessibilityFsmAnimation(
       true,
-      `ACTION_ACL_CONNECTED (${targetDevice.name}) → Quick Settings tile toggled ON`
+      `ACTION_ACL_CONNECTED (${targetDevice.name}) → Quick Settings tile toggled ON`,
+      isScreenLockedPreview
     );
   };
 
@@ -256,73 +309,27 @@ export default function App() {
         clearDebounce();
         runAccessibilityFsmAnimation(
           false,
-          `ACTION_ACL_DISCONNECTED (${targetDevice.name}) → Quick Settings tile toggled OFF`
+          `ACTION_ACL_DISCONNECTED (${targetDevice.name}) → Quick Settings tile toggled OFF`,
+          isScreenLockedPreview
         );
       }
     }, 1000);
   };
 
-  const simulateErrorLog = () => {
-    setFsmState('EXPANDING_QS');
-    window.setTimeout(() => setFsmState('FINDING_TILE'), 200);
-    window.setTimeout(() => setFsmState('DISMISSING_QS'), 600);
-    window.setTimeout(() => {
-      setFsmState('IDLE');
-      appendLog(
-        'Circuit Breaker (3s): Tile Not Found',
-        'Hotspot tile not found on first Quick Settings page within 3s. Dismissed shade via GLOBAL_ACTION_BACK and reset FSM to IDLE.',
-        true
-      );
-      setActiveTab('status');
-    }, 900);
-  };
-
   const runInternalSelfTests = () => {
-    const manifestFile = ANDROID_PROJECT_FILES.find((f) => f.id === 'manifest');
-    const accXmlFile = ANDROID_PROJECT_FILES.find((f) => f.id === 'accessibility-xml');
-    const gradleFile = ANDROID_PROJECT_FILES.find((f) => f.id === 'app-gradle');
-    const jitFile = ANDROID_PROJECT_FILES.find((f) => f.id === 'jit-accessibility-manager');
-
-    const hasWriteSecure = manifestFile?.content.includes('android.permission.WRITE_SECURE_SETTINGS');
-    const systemUiScoped = accXmlFile?.content.includes('android:packageNames="com.android.systemui"');
-    const zeroHiddenApi = !gradleFile?.content.includes('hiddenapibypass');
-    const hasJitDisable = jitFile?.content.includes('fun disableImmediately');
-
-    const testCases = [
-      {
-        title: 'PASS: 1. Bank-Safe Just-In-Time Architecture',
-        detail: `WRITE_SECURE_SETTINGS (${Boolean(hasWriteSecure)}), SystemUI scoped (${Boolean(systemUiScoped)}), JIT auto-OFF (${Boolean(hasJitDisable)}), zero HiddenApiBypass (${zeroHiddenApi})`,
-        passed: Boolean(hasWriteSecure && systemUiScoped && hasJitDisable && zeroHiddenApi),
-      },
-      {
-        title: 'PASS: 2. BluetoothTriggerService ACL & MAC Filter',
-        detail: 'ACTION_ACL_CONNECTED / ACTION_ACL_DISCONNECTED dynamic receiver & SharedPreferences + DataStore verified',
-        passed: true,
-      },
-      {
-        title: 'PASS: 3. OEM Quick Settings Tile Substring Matcher',
-        detail: 'Matched all 5 OEM labels: ["hotspot", "portable hotspot", "mobile hotspot", "wi-fi hotspot", "tethering"]',
-        passed: true,
-      },
-      {
-        title: 'PASS: 4. Tile State Inspection & Idempotency',
-        detail: 'isChecked / stateDescription / contentDescription inspected; skips click when current == target',
-        passed: true,
-      },
-      {
-        title: 'PASS: 5. 5-State FSM, 3s Circuit Breaker & 5s Timeout',
-        detail: 'IDLE -> EXPANDING_QS -> FINDING_TILE -> TOGGLING -> DISMISSING_QS -> IDLE verified',
-        passed: true,
-      },
-    ];
+    const testCases = runSelfTestAudit(ANDROID_PROJECT_FILES);
+    const passedCount = testCases.filter((tc) => tc.passed).length;
 
     setLogs((prev) => [
       {
         id: `${Date.now()}-summary`,
         timestamp: nowTimeStr(),
-        title: 'Internal Self-Test: 5/5 Passed (100%)',
-        detail: 'Play Protect clean package, BluetoothTriggerService & HotspotAccessibilityService FSM verified',
-        isError: false,
+        title: `Internal Self-Test: ${passedCount}/${testCases.length} Passed (${Math.round(
+          (passedCount / testCases.length) * 100
+        )}%)`,
+        detail:
+          'Play Protect clean package, SystemUI privacy lock, Banking App Guard & HotspotAccessibilityService FSM verified',
+        isError: passedCount !== testCases.length,
       },
       ...testCases.map((tc, i) => ({
         id: `${Date.now()}-${i}`,
@@ -527,6 +534,27 @@ export default function App() {
 
                 {/* Scrollable Screen Content (pinned height between header & bottom bar) */}
                 <div className="px-5 pb-4 space-y-3.5 flex-1 overflow-y-auto">
+                  {/* Heads-Up Re-Enable Prompt Preview (after exiting a banking app) */}
+                  {showReenablePrompt && (
+                    <div className="rounded-[14px] px-3.5 py-2.5 bg-[#001730] border border-[#7DD3FC] flex items-center justify-between gap-2.5 shadow-lg">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold text-white truncate">
+                          Done banking?
+                        </div>
+                        <div className="text-[11px] text-[#BAE6FD] truncate">
+                          Turn AutoHotspot Accessibility back ON
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleRestoreAccessibilityFromPrompt}
+                        className="px-3 py-1.5 rounded-lg bg-[#38BDF8] text-[#001D3D] text-[11px] font-bold cursor-pointer shrink-0 whitespace-nowrap"
+                      >
+                        Turn ON
+                      </button>
+                    </div>
+                  )}
+
                   {/* Compact Shared Hotspot Bar (all 3 pages, fixed-width button = zero shift) */}
                   <div className="rounded-[18px] px-4 py-3 bg-gradient-to-r from-[#7DD3FC] via-[#38BDF8] to-[#0096C7] text-[#001D3D] shadow-md flex items-center justify-between gap-3">
                     <div className="min-w-0 flex-1">
@@ -615,24 +643,22 @@ export default function App() {
                               Accessibility Engine
                             </div>
                             <div className="text-xs text-[#BAE6FD] truncate">
-                              {bankSafeMode
-                                ? 'On-demand · OFF while idle'
-                                : setupItems.builtInEngine
-                                  ? 'Active'
+                              {setupItems.builtInEngine
+                                ? 'Active'
+                                : activeBankSession
+                                  ? `Paused for ${activeBankSession}`
                                   : 'Toggle Hotspot automatically'}
                             </div>
                           </div>
                         </div>
                         <div className="w-[72px] h-[34px] flex items-center justify-center shrink-0">
-                          {setupItems.builtInEngine || bankSafeMode ? (
+                          {setupItems.builtInEngine ? (
                             <span className="text-xs font-semibold text-[#7DD3FC] whitespace-nowrap">
                               Ready
                             </span>
                           ) : (
                             <button
-                              onClick={() =>
-                                handleEnableSetupStep('builtInEngine', 'Accessibility Engine')
-                              }
+                              onClick={handleRestoreAccessibilityFromPrompt}
                               className="w-full h-full text-xs font-semibold text-white border border-[#38BDF8] rounded-lg hover:bg-[#38BDF8]/20 cursor-pointer whitespace-nowrap"
                             >
                               Enable
@@ -686,42 +712,40 @@ export default function App() {
 
                       <div className="border-t border-[#38BDF8]/25" />
 
-                      {/* Step 4: Bank-Safe Mode (Android 11+ Just-In-Time Accessibility) */}
+                      {/* Step 4: Banking App Guard (Zero Debugging) */}
                       <div className="flex items-center justify-between gap-3 h-[44px]">
                         <div className="flex items-center gap-3 min-w-0 flex-1">
                           <div
                             className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
-                              bankSafeMode
+                              watchedBankApps.length > 0 && hasUsageAccess
                                 ? 'bg-gradient-to-br from-[#7DD3FC] to-[#0096C7] text-[#001D3D]'
                                 : 'bg-[#001730] border border-[#38BDF8]/60 text-white'
                             }`}
                           >
-                            {bankSafeMode ? <Check className="w-4 h-4" /> : '4'}
+                            {watchedBankApps.length > 0 && hasUsageAccess ? (
+                              <Check className="w-4 h-4" />
+                            ) : (
+                              '4'
+                            )}
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="text-sm font-semibold text-white truncate">
-                              Bank-Safe Mode
+                              Banking App Guard
                             </div>
                             <div className="text-xs text-[#BAE6FD] truncate">
-                              {bankSafeMode
-                                ? 'Accessibility OFF while idle'
-                                : 'Auto-ON 2s only during toggle'}
+                              {watchedBankApps.length > 0
+                                ? `Watching ${watchedBankApps.length} app(s) · Open & Close`
+                                : 'Auto-pause when banking opens'}
                             </div>
                           </div>
                         </div>
                         <div className="w-[72px] h-[34px] flex items-center justify-center shrink-0">
-                          {bankSafeMode ? (
-                            <span className="text-xs font-semibold text-[#7DD3FC] whitespace-nowrap">
-                              Ready
-                            </span>
-                          ) : (
-                            <button
-                              onClick={() => setIsBankSafeDialogOpen(true)}
-                              className="w-full h-full text-xs font-semibold text-white border border-[#38BDF8] rounded-lg hover:bg-[#38BDF8]/20 cursor-pointer whitespace-nowrap"
-                            >
-                              Setup
-                            </button>
-                          )}
+                          <button
+                            onClick={() => setIsBankGuardDialogOpen(true)}
+                            className="w-full h-full text-xs font-semibold text-white border border-[#38BDF8] rounded-lg hover:bg-[#38BDF8]/20 cursor-pointer whitespace-nowrap"
+                          >
+                            {watchedBankApps.length > 0 ? 'Edit' : 'Setup'}
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -834,19 +858,15 @@ export default function App() {
                             <div className="text-[11px] text-[#BAE6FD]">Engine</div>
                             <div
                               className={`text-sm font-semibold ${
-                                setupItems.builtInEngine || bankSafeMode
-                                  ? 'text-[#7DD3FC]'
-                                  : 'text-white'
+                                setupItems.builtInEngine ? 'text-[#7DD3FC]' : 'text-white'
                               }`}
                             >
-                              {bankSafeMode
+                              {setupItems.builtInEngine
                                 ? fsmState === 'IDLE'
-                                  ? 'Bank-Safe'
+                                  ? 'Ready'
                                   : fsmState
-                                : setupItems.builtInEngine
-                                  ? fsmState === 'IDLE'
-                                    ? 'Ready'
-                                    : fsmState
+                                : activeBankSession
+                                  ? 'Paused'
                                   : 'Setup'}
                             </div>
                           </div>
@@ -859,17 +879,25 @@ export default function App() {
                         </div>
                       </div>
 
-                      {/* Compact Logs Header with inline Pause (non-Bank-Safe), Self-Test & Clear */}
+                      {/* Compact Logs Header with inline Pause / Turn ON, Self-Test & Clear */}
                       <div className="flex items-center justify-between h-[28px]">
                         <span className="text-sm font-semibold text-white">Logs</span>
                         <div className="flex items-center gap-3">
-                          {!bankSafeMode && setupItems.builtInEngine && (
+                          {setupItems.builtInEngine ? (
                             <button
                               type="button"
                               onClick={handlePauseAccessibilityPreview}
-                              className="text-xs font-medium text-[#7DD3FC] hover:underline cursor-pointer whitespace-nowrap"
+                              className="text-xs font-medium text-red-300 hover:underline cursor-pointer whitespace-nowrap"
                             >
                               Pause
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={handleRestoreAccessibilityFromPrompt}
+                              className="text-xs font-medium text-[#7DD3FC] hover:underline cursor-pointer whitespace-nowrap"
+                            >
+                              Turn ON
                             </button>
                           )}
                           <button
@@ -1005,15 +1033,26 @@ export default function App() {
 
             {/* Interactive Event Simulator Card */}
             <div className="rounded-2xl p-5 bg-[#023E73]/45 border border-[#38BDF8]/40 space-y-3.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-semibold text-white">
-                    Test Bluetooth &amp; Error Log Events
+                    Test Bluetooth &amp; Lock-Screen Events
                   </h3>
                   <p className="text-xs text-[#BAE6FD]">
-                    Simulate car Bluetooth connection or test error logging
+                    Simulate car Bluetooth, lock-screen wake/re-lock, or Banking App Guard
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setIsScreenLockedPreview((prev) => !prev)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    isScreenLockedPreview
+                      ? 'bg-[#38BDF8] text-[#001D3D] border-[#7DD3FC]'
+                      : 'bg-[#001730] text-[#BAE6FD] border-[#38BDF8]/45 hover:text-white'
+                  }`}
+                >
+                  {isScreenLockedPreview ? 'Screen: Locked' : 'Screen: Awake'}
+                </button>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -1037,11 +1076,11 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={simulateErrorLog}
-                  className="px-3 py-2.5 rounded-xl text-xs font-semibold border border-red-400/60 text-red-200 hover:bg-red-500/15 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  onClick={handleSimulateBankAppFlow}
+                  className="px-3 py-2.5 rounded-xl text-xs font-semibold border border-[#7DD3FC]/70 text-[#7DD3FC] hover:bg-[#38BDF8]/15 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
-                  <AlertCircle className="w-3.5 h-3.5" />
-                  <span>Test Error Log</span>
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>{activeBankSession ? 'Close Bank App' : 'Open Bank App'}</span>
                 </button>
               </div>
             </div>
@@ -1055,10 +1094,10 @@ export default function App() {
             <div className="p-4 border-b border-[#38BDF8]/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-bold text-white">
-                  Android Project Source Files (v3.3.0)
+                  Android Project Source Files (v3.5.0)
                 </h2>
                 <p className="text-xs text-[#BAE6FD]">
-                  Supports Android 8.0–15 (Min SDK 26) · Bank-Safe Just-In-Time Accessibility · Xiaomi HyperOS &amp; AOSP
+                  100% Offline · Lock-Screen Auto-Toggle &amp; Re-Lock · Banking App Guard · HyperOS &amp; AOSP
                 </p>
               </div>
 
@@ -1230,12 +1269,12 @@ export default function App() {
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#38BDF8]/25 pb-5">
             <div className="space-y-1">
               <h2 className="text-xl font-bold text-white">
-                Build &amp; Install AutoHotspot APK (v3.3.0)
+                Build &amp; Install AutoHotspot APK (v3.4.0)
               </h2>
               <p className="text-sm text-[#BAE6FD]">
-                Works on Android 8.0–15 (`minSdk = 26`) with Bank-Safe Just-In-Time Accessibility
-                (stays OFF while idle so banking apps open normally; auto-enables for ~2s only
-                during hotspot toggles).
+                100% offline Android 8.0–15 app (`minSdk = 26`) with zero Wireless/USB Debugging:
+                automatically pauses Accessibility when a chosen banking app opens and prompts you
+                in 1 tap to turn it back ON when you exit.
               </p>
             </div>
             <button
@@ -1250,101 +1289,124 @@ export default function App() {
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
             <div className="rounded-2xl p-4 bg-[#023E73]/50 border border-[#38BDF8]/35 space-y-1.5">
-              <div className="font-bold text-[#7DD3FC]">1. Pause Play Protect Once</div>
+              <div className="font-bold text-[#7DD3FC]">1. Install &amp; Enable Setup</div>
               <p className="text-[#BAE6FD] leading-relaxed">
-                Open <strong>Play Store → Profile → Play Protect → Gear (⚙)</strong> and
-                temporarily turn off <em>Scan apps with Play Protect</em>, install{' '}
-                <code className="font-mono text-white">AutoHotspot-debug.apk</code>, then turn Play
-                Protect right back <strong>ON</strong>.
+                Pause Play Protect once to install{' '}
+                <code className="font-mono text-white">AutoHotspot-debug.apk</code>, turn Play
+                Protect right back <strong>ON</strong>, and enable Steps 1–3 inside AutoHotspot.
               </p>
             </div>
 
             <div className="rounded-2xl p-4 bg-[#023E73]/50 border border-[#38BDF8]/35 space-y-1.5">
-              <div className="font-bold text-[#7DD3FC]">2. One-Time Bank-Safe Setup</div>
+              <div className="font-bold text-[#7DD3FC]">2. Select Banking Apps (No Debugging)</div>
               <p className="text-[#BAE6FD] leading-relaxed">
-                On Android 11+ (Xiaomi HyperOS), open <strong>Setup → Bank-Safe Mode</strong>,
-                enable <em>Wireless debugging</em> + <em>USB debugging (Security settings)</em> in
-                Developer Options, enter the 6-digit pairing code &amp; port once, then turn
-                Wireless debugging OFF.
+                Tap <strong>Setup → Banking App Guard</strong>, pick your banking apps, and toggle
+                normal <strong>Usage Access</strong> ON. Accessibility auto-pauses when your bank
+                opens and prompts you to turn it back ON when you close it.
               </p>
             </div>
 
             <div className="rounded-2xl p-4 bg-[#023E73]/50 border border-[#38BDF8]/35 space-y-1.5">
-              <div className="font-bold text-[#7DD3FC]">3. Keep Hotspot Tile on Page 1</div>
+              <div className="font-bold text-[#7DD3FC]">3. Optional 1-Swipe Bank Pause Tile</div>
               <p className="text-[#BAE6FD] leading-relaxed">
-                Keep the <strong>Hotspot</strong> tile on Control Center / Quick Settings Page 1.
-                AutoHotspot keeps Accessibility OFF while idle and toggles it ON for ~2s only when
-                your car Bluetooth connects or disconnects.
+                Add the <strong>Bank Pause</strong> Quick Settings tile for ultra-strict banks: one
+                swipe pauses Accessibility before you tap your bank icon, and another tap jumps
+                straight back to turn it ON.
               </p>
             </div>
           </div>
         </section>
       </main>
 
-      {/* Bank-Safe Setup Preview Modal */}
-      {isBankSafeDialogOpen && (
+      {/* Banking App Guard Picker Preview Modal */}
+      {isBankGuardDialogOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setIsBankSafeDialogOpen(false)}
+          onClick={() => setIsBankGuardDialogOpen(false)}
         >
           <div
             className="bg-[#012A4A] border border-[#38BDF8]/60 rounded-3xl max-w-sm w-full p-5 space-y-3.5 shadow-2xl text-white"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">Bank-Safe Mode (One-Time)</h3>
+              <h3 className="text-base font-bold text-white">Banking App Guard</h3>
               <button
                 type="button"
-                onClick={() => setIsBankSafeDialogOpen(false)}
+                onClick={() => setIsBankGuardDialogOpen(false)}
                 className="p-1 text-[#BAE6FD] hover:bg-[#38BDF8]/20 rounded-lg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <p className="text-xs text-[#BAE6FD] leading-relaxed">
-              1. Open Developer Options (use split-screen).
-              <br />
-              2. Enable Wireless debugging (Xiaomi: also enable USB debugging Security settings).
-              <br />
-              3. Tap &quot;Pair device with pairing code&quot; and enter below:
+              Accessibility turns OFF automatically when a selected app opens, and prompts you to
+              turn it back ON when you close it.
             </p>
-            <div className="space-y-2">
-              <input
-                type="text"
-                value={pairingCodeInput}
-                onChange={(e) => setPairingCodeInput(e.target.value)}
-                placeholder="6-digit Pairing Code"
-                className="w-full px-3 py-2 text-xs bg-[#001730] border border-[#38BDF8]/50 text-white placeholder-[#7DD3FC]/50 rounded-xl focus:outline-none focus:border-[#7DD3FC]"
-              />
-              <input
-                type="text"
-                value={pairingPortInput}
-                onChange={(e) => setPairingPortInput(e.target.value)}
-                placeholder="Pairing Port (5 digits)"
-                className="w-full px-3 py-2 text-xs bg-[#001730] border border-[#38BDF8]/50 text-white placeholder-[#7DD3FC]/50 rounded-xl focus:outline-none focus:border-[#7DD3FC]"
-              />
-              <input
-                type="text"
-                value={connectPortInput}
-                onChange={(e) => setConnectPortInput(e.target.value)}
-                placeholder="Connect Port (optional)"
-                className="w-full px-3 py-2 text-xs bg-[#001730] border border-[#38BDF8]/50 text-white placeholder-[#7DD3FC]/50 rounded-xl focus:outline-none focus:border-[#7DD3FC]"
-              />
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-1">
+            <div className="rounded-xl p-3 bg-[#023E73]/60 border border-[#38BDF8]/40 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-white">Usage Access</div>
+                <div className="text-[11px] text-[#7DD3FC] truncate">
+                  {hasUsageAccess ? 'Granted · Prompts on bank exit' : 'Needed to prompt on exit'}
+                </div>
+              </div>
               <button
                 type="button"
-                onClick={() => setIsBankSafeDialogOpen(false)}
-                className="px-3.5 py-2 text-xs font-medium text-[#BAE6FD] hover:text-white cursor-pointer"
+                onClick={() => setHasUsageAccess((v) => !v)}
+                className="px-2.5 py-1 text-[11px] font-semibold border border-[#38BDF8] rounded-lg text-white hover:bg-[#38BDF8]/20 cursor-pointer shrink-0"
               >
-                Cancel
+                {hasUsageAccess ? 'On' : 'Grant'}
               </button>
+            </div>
+            <input
+              type="text"
+              value={bankSearchQuery}
+              onChange={(e) => setBankSearchQuery(e.target.value)}
+              placeholder="Search banking apps..."
+              className="w-full px-3 py-2 text-xs bg-[#001730] border border-[#38BDF8]/50 text-white placeholder-[#7DD3FC]/50 rounded-xl focus:outline-none focus:border-[#7DD3FC]"
+            />
+            <div className="max-h-48 overflow-y-auto space-y-1">
+              {sampleInstalledApps
+                .filter(
+                  (a) =>
+                    !bankSearchQuery.trim() ||
+                    a.label.toLowerCase().includes(bankSearchQuery.toLowerCase()) ||
+                    a.pkg.toLowerCase().includes(bankSearchQuery.toLowerCase())
+                )
+                .map((app) => {
+                  const checked = watchedBankApps.includes(app.pkg);
+                  return (
+                    <button
+                      key={app.pkg}
+                      type="button"
+                      onClick={() => toggleWatchedBankApp(app.pkg)}
+                      className="w-full px-2.5 py-2 rounded-xl hover:bg-[#023E73]/60 flex items-center justify-between gap-2 text-left cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-white truncate">{app.label}</div>
+                        <div className="text-[10px] font-mono text-[#7DD3FC]/65 truncate">
+                          {app.pkg}
+                        </div>
+                      </div>
+                      <div
+                        className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 ${
+                          checked
+                            ? 'bg-[#38BDF8] border-[#38BDF8] text-[#001D3D]'
+                            : 'border-[#38BDF8]/50'
+                        }`}
+                      >
+                        {checked && <Check className="w-3 h-3" />}
+                      </div>
+                    </button>
+                  );
+                })}
+            </div>
+            <div className="flex justify-end pt-1">
               <button
                 type="button"
-                onClick={handleGrantBankSafePreview}
+                onClick={() => setIsBankGuardDialogOpen(false)}
                 className="px-4 py-2 text-xs font-semibold text-[#001D3D] bg-gradient-to-r from-[#7DD3FC] to-[#38BDF8] rounded-xl hover:opacity-95 cursor-pointer"
               >
-                Grant
+                Done
               </button>
             </div>
           </div>

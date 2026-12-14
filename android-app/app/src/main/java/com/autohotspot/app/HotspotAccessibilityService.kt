@@ -54,7 +54,8 @@ class HotspotAccessibilityService : AccessibilityService() {
         val clickedTile: Boolean,
         val matchedLabel: String = "",
         val message: String,
-        val trace: List<String>
+        val trace: List<String>,
+        val relockedScreen: Boolean = false
     )
 
     data class InternalTestCaseResult(
@@ -73,14 +74,22 @@ class HotspotAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "HotspotAccessibilitySvc"
 
-        /** Hard 5-second global FSM timeout to prevent hanging or stray clicks */
+        /** Hard 5-second global FSM timeout when unlocked (6.5s when waking/toggling on lock screen) */
         const val GLOBAL_FSM_TIMEOUT_MS = 5_000L
+        const val LOCK_SCREEN_FSM_TIMEOUT_MS = 6_500L
 
         /** 3-second circuit breaker if the Hotspot tile is not on the first Quick Settings page */
         const val TILE_SEARCH_CIRCUIT_BREAKER_MS = 3_000L
+        const val LOCK_SCREEN_CIRCUIT_BREAKER_MS = 3_500L
+
+        /** Brief settle delay after waking a black screen so SystemUI lock-screen surface attaches */
+        const val WAKE_SETTLE_DELAY_MS = 400L
 
         /** 300ms settle delay after toggling before dismissing the Quick Settings shade */
         const val POST_TOGGLE_DISMISS_DELAY_MS = 300L
+
+        /** 250ms settle delay after dismissing shade before turning screen back off via GLOBAL_ACTION_LOCK_SCREEN */
+        const val POST_DISMISS_RELOCK_DELAY_MS = 250L
 
         /** Case-insensitive OEM Quick Settings labels for Mobile Hotspot */
         val HOTSPOT_OEM_TILE_LABELS: List<String> = listOf(
@@ -97,33 +106,14 @@ class HotspotAccessibilityService : AccessibilityService() {
         @Volatile
         private var activeInstance: HotspotAccessibilityService? = null
 
-        private val connectedLock = Object()
-
         private val _fsmStateFlow = MutableStateFlow(FsmState.IDLE)
         val fsmStateFlow: StateFlow<FsmState> = _fsmStateFlow.asStateFlow()
 
         fun isServiceConnected(): Boolean = activeInstance != null
 
         /**
-         * Blocks cleanly until Android binds [HotspotAccessibilityService] via `onServiceConnected()`
-         * or [timeoutMs] elapses. Used by [JustInTimeAccessibilityManager] for ~2s Bank-Safe mode.
-         */
-        fun awaitServiceConnected(timeoutMs: Long = 2_400L): Boolean {
-            if (activeInstance != null) return true
-            val deadline = System.currentTimeMillis() + timeoutMs
-            synchronized(connectedLock) {
-                while (activeInstance == null) {
-                    val remaining = deadline - System.currentTimeMillis()
-                    if (remaining <= 0L) break
-                    runCatching { connectedLock.wait(remaining) }
-                }
-            }
-            return activeInstance != null
-        }
-
-        /**
          * Calls Android's built-in `disableSelf()` on the active Accessibility service instance.
-         * Works on Android 7.0+ without special permissions (used for Bank-Safe teardown & 1-tap Pause).
+         * Works on Android 7.0+ without special permissions (used by Banking App Guard & 1-tap Pause).
          */
         fun requestDisableSelf(): Boolean {
             val svc = activeInstance ?: return false
@@ -245,9 +235,35 @@ class HotspotAccessibilityService : AccessibilityService() {
         }
 
         /**
+         * Pure helper: AutoHotspot ONLY turns the screen back off (`GLOBAL_ACTION_LOCK_SCREEN`)
+         * when the phone started asleep (black screen) or locked, so an actively used unlocked
+         * phone is never interrupted.
+         */
+        fun shouldRelockAfterSession(
+            screenWasAsleepAtStart: Boolean,
+            screenWasLockedAtStart: Boolean
+        ): Boolean = screenWasAsleepAtStart || screenWasLockedAtStart
+
+        /**
+         * Pure helper: computes top-right status-bar swipe-down coordinates to open Xiaomi HyperOS
+         * Control Center or AOSP/Samsung Quick Settings directly on the lock screen.
+         */
+        fun computeLockScreenSwipePoints(
+            screenWidth: Int,
+            screenHeight: Int
+        ): Pair<Pair<Float, Float>, Pair<Float, Float>> {
+            val safeW = screenWidth.coerceAtLeast(100)
+            val safeH = screenHeight.coerceAtLeast(100)
+            val x = (safeW * 0.80f).coerceIn(1f, (safeW - 1).toFloat())
+            val startY = (safeH * 0.02f).coerceIn(1f, (safeH - 2).toFloat())
+            val endY = (safeH * 0.44f).coerceIn(startY + 20f, (safeH - 1).toFloat())
+            return (x to startY) to (x to endY)
+        }
+
+        /**
          * Deterministic dry-run FSM simulator used by the Internal Self-Test Suite and JUnit tests
-         * to verify all 5 state transitions, 3s circuit breaker, locked-screen abort, HyperOS
-         * gesture fallback when `ACTION_CLICK` returns false, and honest failure reporting.
+         * to verify all 5 state transitions, lock-screen / black-screen wake + toggle + conditional
+         * re-lock, 3s circuit breaker, HyperOS gesture fallback, and honest failure reporting.
          */
         fun simulateFsmDryRun(
             targetState: TargetHotspotState,
@@ -255,7 +271,10 @@ class HotspotAccessibilityService : AccessibilityService() {
             tileLabelOnFirstPage: String?,
             initialTileEnabled: Boolean?,
             actionClickSucceeds: Boolean = true,
-            gestureFallbackSucceeds: Boolean = true
+            gestureFallbackSucceeds: Boolean = true,
+            screenAsleep: Boolean = false,
+            lockScreenQsAvailable: Boolean = true,
+            requiresLockScreenSwipeFallback: Boolean = false
         ): FsmExecutionResult {
             val transitions = mutableListOf<FsmState>()
             val trace = mutableListOf<String>()
@@ -268,37 +287,53 @@ class HotspotAccessibilityService : AccessibilityService() {
                 }
             }
 
+            val shouldRelock = shouldRelockAfterSession(
+                screenWasAsleepAtStart = screenAsleep,
+                screenWasLockedAtStart = screenLocked
+            )
+
             setState(FsmState.IDLE)
 
-            // Step 1: Screen wake & lock check
+            // Step 1: Screen wake & lock-screen state snapshot
+            if (screenAsleep) {
+                trace.add("Step 1: Screen was asleep — acquired WakeLock and waited ${WAKE_SETTLE_DELAY_MS}ms")
+            }
             if (screenLocked) {
-                trace.add("Step 1: Device is locked — aborting cleanly")
-                setState(FsmState.IDLE)
-                return FsmExecutionResult(
-                    success = false,
-                    targetState = targetState,
-                    clickedTile = false,
-                    message = "Aborted cleanly: device is locked and Quick Settings cannot be toggled",
-                    trace = trace
-                )
+                trace.add("Step 1: Screen is locked — proceeding with lock-screen Quick Settings toggle")
             }
 
-            // Step 2: Expand Quick Settings
+            // Step 2: Expand Quick Settings (with top-right swipe-down fallback for lock-screen Control Center)
             setState(FsmState.EXPANDING_QS)
+            if (screenLocked && requiresLockScreenSwipeFallback) {
+                trace.add("Step 2: Triggered lock-screen top-right Control Center swipe-down fallback")
+            }
             setState(FsmState.FINDING_TILE)
 
-            // Step 3-4: Search for OEM Hotspot tile or trigger 3s circuit breaker
-            val matchedKeyword = matchHotspotTileKeyword(tileLabelOnFirstPage.orEmpty())
+            // Step 3-4: Search for OEM Hotspot tile or trigger 3s/3.5s circuit breaker
+            val matchedKeyword = if (screenLocked && !lockScreenQsAvailable) {
+                null
+            } else {
+                matchHotspotTileKeyword(tileLabelOnFirstPage.orEmpty())
+            }
             if (matchedKeyword == null) {
-                trace.add("Circuit Breaker (3s): Hotspot tile not found on first Quick Settings page")
+                val failMsg = if (screenLocked && !lockScreenQsAvailable) {
+                    "Lock-screen Quick Settings blocked or Hotspot tile not found — queued retry on unlock"
+                } else {
+                    "Circuit Breaker (3s): Hotspot tile not found"
+                }
+                trace.add(failMsg)
                 setState(FsmState.DISMISSING_QS)
+                if (shouldRelock) {
+                    trace.add("Step 6: Re-locked screen via GLOBAL_ACTION_LOCK_SCREEN")
+                }
                 setState(FsmState.IDLE)
                 return FsmExecutionResult(
                     success = false,
                     targetState = targetState,
                     clickedTile = false,
-                    message = "Circuit Breaker (3s): Hotspot tile not found",
-                    trace = trace
+                    message = failMsg,
+                    trace = trace,
+                    relockedScreen = shouldRelock
                 )
             }
 
@@ -319,13 +354,21 @@ class HotspotAccessibilityService : AccessibilityService() {
                 trace.add("Step 5: Executed ACTION_CLICK on tile -> success=true")
                 toggleSucceeded = true
                 clickedTile = true
-                summaryMessage = "Toggled '$tileLabelOnFirstPage' to ${targetState.name}"
+                summaryMessage = if (shouldRelock) {
+                    "Toggled '$tileLabelOnFirstPage' on lock screen to ${targetState.name} & re-locked screen"
+                } else {
+                    "Toggled '$tileLabelOnFirstPage' to ${targetState.name}"
+                }
             } else if (gestureFallbackSucceeds) {
                 trace.add("Step 5: Executed ACTION_CLICK on tile -> success=false")
                 trace.add("Step 5: Touch gesture tap completed -> success=true")
                 toggleSucceeded = true
                 clickedTile = true
-                summaryMessage = "Toggled '$tileLabelOnFirstPage' via touch tap to ${targetState.name}"
+                summaryMessage = if (shouldRelock) {
+                    "Toggled '$tileLabelOnFirstPage' via touch tap on lock screen to ${targetState.name} & re-locked screen"
+                } else {
+                    "Toggled '$tileLabelOnFirstPage' via touch tap to ${targetState.name}"
+                }
             } else {
                 trace.add("Step 5: Executed ACTION_CLICK on tile -> success=false")
                 trace.add("Step 5: Touch gesture tap failed -> success=false")
@@ -334,8 +377,11 @@ class HotspotAccessibilityService : AccessibilityService() {
                 summaryMessage = "Tile '$tileLabelOnFirstPage' rejected ACTION_CLICK and touch tap"
             }
 
-            // Step 6: Wait 300ms, dismiss shade, and reset to IDLE
+            // Step 6: Wait 300ms, dismiss shade, conditionally re-lock screen, and reset to IDLE
             setState(FsmState.DISMISSING_QS)
+            if (shouldRelock) {
+                trace.add("Step 6: Re-locked screen via GLOBAL_ACTION_LOCK_SCREEN")
+            }
             setState(FsmState.IDLE)
 
             return FsmExecutionResult(
@@ -344,7 +390,8 @@ class HotspotAccessibilityService : AccessibilityService() {
                 clickedTile = clickedTile,
                 matchedLabel = tileLabelOnFirstPage.orEmpty(),
                 message = summaryMessage,
-                trace = trace
+                trace = trace,
+                relockedScreen = shouldRelock
             )
         }
 
@@ -356,16 +403,20 @@ class HotspotAccessibilityService : AccessibilityService() {
         fun runInternalSelfTestSuite(): InternalTestSuiteReport {
             val tests = mutableListOf<InternalTestCaseResult>()
 
-            // Test 1: Play Protect Offline & Package-Scoping Invariants
+            // Test 1: Play Protect Offline & Strict SystemUI Privacy Boundary
             val noShellOrAdbClasses = runCatching {
                 Class.forName("com.autohotspot.app.BuiltInAdbManager")
                 false
             }.getOrDefault(true)
+            val systemUiOnlyGuard = SecurityValidator.isAllowedSystemUiPackage("com.android.systemui") &&
+                !SecurityValidator.isAllowedSystemUiPackage("com.dbs.sg.dbsmbanking") &&
+                !SecurityValidator.isAllowedSystemUiPackage("com.autohotspot.app")
             tests.add(
                 InternalTestCaseResult(
-                    name = "1. Play Protect Clean Package Verification",
-                    passed = noShellOrAdbClasses && GLOBAL_FSM_TIMEOUT_MS == 5_000L && TILE_SEARCH_CIRCUIT_BREAKER_MS == 3_000L,
-                    detail = "Zero INTERNET permission, zero ADB/shell classes, scoped to com.android.systemui"
+                    name = "1. Play Protect Clean Package & SystemUI Privacy Boundary",
+                    passed = noShellOrAdbClasses && systemUiOnlyGuard &&
+                        GLOBAL_FSM_TIMEOUT_MS == 5_000L && TILE_SEARCH_CIRCUIT_BREAKER_MS == 3_000L,
+                    detail = "Zero INTERNET, zero ADB/shell classes, UI node inspection strictly locked to com.android.systemui"
                 )
             )
 
@@ -444,22 +495,34 @@ class HotspotAccessibilityService : AccessibilityService() {
                 tileLabelOnFirstPage = "Wi-Fi",
                 initialTileEnabled = false
             )
-            val lockedAbortRun = simulateFsmDryRun(
+            val lockedToggleRun = simulateFsmDryRun(
                 targetState = TargetHotspotState.TARGET_OFF,
                 screenLocked = true,
+                screenAsleep = true,
                 tileLabelOnFirstPage = "Hotspot",
-                initialTileEnabled = true
+                initialTileEnabled = true,
+                requiresLockScreenSwipeFallback = true
             )
-            val fsmOk = happyRun.success && happyRun.clickedTile &&
+            val lockedBlockedRun = simulateFsmDryRun(
+                targetState = TargetHotspotState.TARGET_OFF,
+                screenLocked = true,
+                screenAsleep = true,
+                tileLabelOnFirstPage = "Hotspot",
+                initialTileEnabled = true,
+                lockScreenQsAvailable = false
+            )
+            val fsmOk = happyRun.success && happyRun.clickedTile && !happyRun.relockedScreen &&
                 hyperOsGestureRun.success && hyperOsGestureRun.clickedTile &&
                 !failedClickHonestyRun.success && !failedClickHonestyRun.clickedTile &&
                 !circuitBreakerRun.success && circuitBreakerRun.message.contains("Circuit Breaker (3s)") &&
-                !lockedAbortRun.success && lockedAbortRun.message.contains("device is locked")
+                lockedToggleRun.success && lockedToggleRun.clickedTile && lockedToggleRun.relockedScreen &&
+                !lockedBlockedRun.success && lockedBlockedRun.relockedScreen &&
+                lockedBlockedRun.message.contains("queued retry on unlock")
             tests.add(
                 InternalTestCaseResult(
-                    name = "5. 5-State FSM, HyperOS Touch Fallback & 3s Circuit Breaker",
+                    name = "5. 5-State FSM, Lock-Screen Wake/Re-Lock, HyperOS Touch & 3s Breaker",
                     passed = fsmOk,
-                    detail = "IDLE -> EXPANDING_QS -> FINDING_TILE -> TOGGLING -> DISMISSING_QS -> IDLE + HyperOS gesture fallback verified"
+                    detail = "Unlocked toggle, black/lock-screen wake + toggle + automatic re-lock, and HyperOS touch fallback verified"
                 )
             )
 
@@ -533,7 +596,7 @@ class HotspotAccessibilityService : AccessibilityService() {
                 latch.countDown()
             }
 
-            latch.await(GLOBAL_FSM_TIMEOUT_MS + 600L, TimeUnit.MILLISECONDS)
+            latch.await(LOCK_SCREEN_FSM_TIMEOUT_MS + 600L, TimeUnit.MILLISECONDS)
             return holder.get()
         }
 
@@ -564,6 +627,9 @@ class HotspotAccessibilityService : AccessibilityService() {
     private var activeCallback: ((FsmExecutionResult) -> Unit)? = null
     private val currentTrace = mutableListOf<String>()
     private var shadeExpandedInSession = false
+    private var screenWasAsleepAtStart = false
+    private var screenWasLockedAtStart = false
+    private var lockScreenSwipeAttempted = false
     private var activeWakeLock: PowerManager.WakeLock? = null
 
     private val globalTimeoutRunnable = Runnable {
@@ -572,6 +638,25 @@ class HotspotAccessibilityService : AccessibilityService() {
 
     private val circuitBreakerRunnable = Runnable {
         onTileCircuitBreakerElapsed()
+    }
+
+    private val wakeAndExpandRunnable = Runnable {
+        beginExpandQuickSettings()
+    }
+
+    private val lockScreenSwipeFallbackRunnable = Runnable {
+        synchronized(fsmLock) {
+            if (currentState == FsmState.FINDING_TILE &&
+                (screenWasLockedAtStart || screenWasAsleepAtStart) &&
+                !lockScreenSwipeAttempted
+            ) {
+                dispatchLockScreenQuickSettingsSwipe()
+            }
+        }
+    }
+
+    private val relockScreenRunnable = Runnable {
+        executeConditionalRelock()
     }
 
     private val dismissShadeRunnable = Runnable {
@@ -590,11 +675,9 @@ class HotspotAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        synchronized(connectedLock) {
-            activeInstance = this
-            connectedLock.notifyAll()
-        }
+        activeInstance = this
         transitionTo(FsmState.IDLE)
+        runCatching { BankAppGuard.onAccessibilityRestored(applicationContext) }
         Log.i(TAG, "HotspotAccessibilityService connected and ready (FSM = IDLE)")
     }
 
@@ -624,7 +707,18 @@ class HotspotAccessibilityService : AccessibilityService() {
         }
 
         val pkgName = event.packageName?.toString().orEmpty()
-        if (pkgName.equals(packageName, ignoreCase = true)) {
+        if (pkgName.isBlank() || pkgName.equals(packageName, ignoreCase = true)) {
+            return
+        }
+
+        // Banking App Guard: checks ONLY event.packageName (never reads UI nodes) and immediately
+        // pauses Accessibility via disableSelf() when a user-selected banking app opens.
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            BankAppGuard.isWatchedBankPackageFast(applicationContext, pkgName)
+        ) {
+            runCatching {
+                BankAppGuard.handleBankAppOpenedFromAccessibility(applicationContext, pkgName)
+            }
             return
         }
 
@@ -633,7 +727,13 @@ class HotspotAccessibilityService : AccessibilityService() {
             return
         }
 
-        inspectActiveWindowForHotspotTile()
+        // Strict privacy boundary: ignore non-SystemUI events during active tile lookup
+        if (!SecurityValidator.isAllowedSystemUiPackage(pkgName)) {
+            return
+        }
+
+        runCatching { inspectActiveWindowForHotspotTile() }
+            .onFailure { e -> Log.e(TAG, "Window inspection error", e) }
     }
 
     private fun startFsmSequence(
@@ -641,88 +741,182 @@ class HotspotAccessibilityService : AccessibilityService() {
         onResult: ((FsmExecutionResult) -> Unit)?
     ) {
         mainHandler.post {
-            synchronized(fsmLock) {
-                if (currentState != FsmState.IDLE) {
-                    val busyTrace = listOf("FSM busy in state $currentState; rejecting overlapping trigger")
-                    onResult?.invoke(
-                        FsmExecutionResult(
-                            success = false,
-                            targetState = targetState,
-                            clickedTile = false,
-                            message = "Accessibility FSM is currently busy ($currentState)",
-                            trace = busyTrace
+            try {
+                synchronized(fsmLock) {
+                    // Cancel any pending delayed re-lock from a previous toggle
+                    mainHandler.removeCallbacks(relockScreenRunnable)
+                    mainHandler.removeCallbacks(wakeAndExpandRunnable)
+                    mainHandler.removeCallbacks(lockScreenSwipeFallbackRunnable)
+
+                    if (currentState != FsmState.IDLE) {
+                        val busyTrace = listOf("FSM busy in state $currentState; rejecting overlapping trigger")
+                        onResult?.invoke(
+                            FsmExecutionResult(
+                                success = false,
+                                targetState = targetState,
+                                clickedTile = false,
+                                message = "Accessibility FSM is currently busy ($currentState)",
+                                trace = busyTrace
+                            )
                         )
-                    )
-                    return@post
+                        return@post
+                    }
+
+                    currentTrace.clear()
+                    activeTarget = targetState
+                    activeCallback = onResult
+                    shadeExpandedInSession = false
+                    screenWasAsleepAtStart = false
+                    screenWasLockedAtStart = false
+                    lockScreenSwipeAttempted = false
+                    lastActionSucceeded = false
+                    lastActionClickedTile = false
+                    lastMatchedLabel = ""
+                    lastCompletionMessage = ""
+
+                    recordTrace("FSM Start: IDLE -> target=${targetState.name}")
+
+                    // Step 1: Snapshot awake/locked state and wake black screen briefly if asleep
+                    prepareScreenForToggle()
+
+                    val timeoutMs = if (screenWasAsleepAtStart || screenWasLockedAtStart) {
+                        LOCK_SCREEN_FSM_TIMEOUT_MS
+                    } else {
+                        GLOBAL_FSM_TIMEOUT_MS
+                    }
+                    mainHandler.removeCallbacks(globalTimeoutRunnable)
+                    mainHandler.postDelayed(globalTimeoutRunnable, timeoutMs)
+
+                    // Wait 400ms when waking a black screen so the display panel & SystemUI lock-screen attach
+                    if (screenWasAsleepAtStart) {
+                        mainHandler.postDelayed(wakeAndExpandRunnable, WAKE_SETTLE_DELAY_MS)
+                    } else {
+                        beginExpandQuickSettings()
+                    }
                 }
-
-                currentTrace.clear()
-                activeTarget = targetState
-                activeCallback = onResult
-                shadeExpandedInSession = false
-                lastActionSucceeded = false
-                lastActionClickedTile = false
-                lastMatchedLabel = ""
-                lastCompletionMessage = ""
-
-                recordTrace("FSM Start: IDLE -> target=${targetState.name}")
-
-                // Arm hard 5-second global timeout immediately
-                mainHandler.removeCallbacks(globalTimeoutRunnable)
-                mainHandler.postDelayed(globalTimeoutRunnable, GLOBAL_FSM_TIMEOUT_MS)
-
-                // Step 1: Verify screen is awake (acquire brief wake lock if needed, or abort if locked)
-                if (!verifyScreenAwakeAndUnlocked()) {
-                    return@post
-                }
-
-                // Step 2: Transition to EXPANDING_QS and expand Quick Settings shade
-                transitionTo(FsmState.EXPANDING_QS)
-                val qsOpened = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
-                if (!qsOpened) {
-                    abortAndResetToIdle(
-                        reason = "performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS) returned false",
-                        dismissShade = false
-                    )
-                    return@post
-                }
-
-                shadeExpandedInSession = true
-                transitionTo(FsmState.FINDING_TILE)
-
-                // Arm 3-second circuit breaker if Hotspot tile is not found on first QS page
-                mainHandler.removeCallbacks(circuitBreakerRunnable)
-                mainHandler.postDelayed(circuitBreakerRunnable, TILE_SEARCH_CIRCUIT_BREAKER_MS)
-
-                // Staggered polls catch HyperOS / One UI Control Center once slide-down animation settles
-                listOf(220L, 500L, 900L, 1_400L).forEach { delayMs ->
-                    mainHandler.postDelayed({
-                        if (currentState == FsmState.FINDING_TILE) {
-                            inspectActiveWindowForHotspotTile()
-                        }
-                    }, delayMs)
-                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Unexpected error starting FSM sequence", t)
+                abortAndResetToIdle("Unexpected error: ${t.message ?: t.javaClass.simpleName}")
             }
         }
     }
 
+    private fun beginExpandQuickSettings() {
+        synchronized(fsmLock) {
+            if (currentState != FsmState.IDLE) return
+
+            // Step 2: Transition to EXPANDING_QS and open Quick Settings / Control Center
+            transitionTo(FsmState.EXPANDING_QS)
+            val expanded = runCatching {
+                performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            }.getOrDefault(false)
+
+            if (expanded) {
+                shadeExpandedInSession = true
+                recordTrace("Step 2: Expanded Quick Settings shade via GLOBAL_ACTION_QUICK_SETTINGS")
+            } else if (screenWasLockedAtStart || screenWasAsleepAtStart) {
+                recordTrace("Step 2: GLOBAL_ACTION_QUICK_SETTINGS returned false on lock screen — trying top-right swipe")
+                dispatchLockScreenQuickSettingsSwipe()
+            } else {
+                abortAndResetToIdle("Failed to expand Quick Settings shade")
+                return
+            }
+
+            // Step 3: Transition to FINDING_TILE and start circuit breaker
+            transitionTo(FsmState.FINDING_TILE)
+            val breakerMs = if (screenWasLockedAtStart || screenWasAsleepAtStart) {
+                LOCK_SCREEN_CIRCUIT_BREAKER_MS
+            } else {
+                TILE_SEARCH_CIRCUIT_BREAKER_MS
+            }
+            mainHandler.removeCallbacks(circuitBreakerRunnable)
+            mainHandler.postDelayed(circuitBreakerRunnable, breakerMs)
+
+            // If locked and tile hasn't appeared after 520ms (common on Xiaomi HyperOS lock screen),
+            // fire a 1x top-right Control Center swipe-down fallback automatically.
+            if ((screenWasLockedAtStart || screenWasAsleepAtStart) && !lockScreenSwipeAttempted) {
+                mainHandler.postDelayed(lockScreenSwipeFallbackRunnable, 520L)
+            }
+
+            // Staggered polls catch HyperOS / One UI Control Center once slide-down animation settles
+            listOf(220L, 500L, 950L, 1_450L, 2_100L).forEach { delayMs ->
+                mainHandler.postDelayed({
+                    if (currentState == FsmState.FINDING_TILE) {
+                        runCatching { inspectActiveWindowForHotspotTile() }
+                    }
+                }, delayMs)
+            }
+        }
+    }
+
+    private fun dispatchLockScreenQuickSettingsSwipe() {
+        if (lockScreenSwipeAttempted) return
+        lockScreenSwipeAttempted = true
+        shadeExpandedInSession = true
+
+        val dm = resources.displayMetrics
+        val (startPt, endPt) = computeLockScreenSwipePoints(
+            screenWidth = dm.widthPixels,
+            screenHeight = dm.heightPixels
+        )
+        val swipePath = Path().apply {
+            moveTo(startPt.first, startPt.second)
+            lineTo(endPt.first, endPt.second)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(swipePath, 0L, 240L))
+            .build()
+
+        runCatching {
+            val dispatched = dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        recordTrace("Step 2: Lock-screen top-right swipe completed (${startPt.first.toInt()},${startPt.second.toInt()} -> ${endPt.first.toInt()},${endPt.second.toInt()})")
+                        listOf(260L, 650L).forEach { delayMs ->
+                            mainHandler.postDelayed({
+                                if (currentState == FsmState.FINDING_TILE) {
+                                    runCatching { inspectActiveWindowForHotspotTile() }
+                                }
+                            }, delayMs)
+                        }
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        recordTrace("Step 2: Lock-screen top-right swipe cancelled by system")
+                    }
+                },
+                mainHandler
+            )
+            if (!dispatched) {
+                recordTrace("Step 2: dispatchGesture returned false for lock-screen swipe")
+            }
+        }.onFailure { e ->
+            recordTrace("Step 2: Lock-screen swipe error (${e.javaClass.simpleName})")
+        }
+    }
+
     @Suppress("DEPRECATION")
-    private fun verifyScreenAwakeAndUnlocked(): Boolean {
+    private fun prepareScreenForToggle() {
         val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
         val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
 
         val isInteractive = powerManager?.isInteractive ?: true
-        if (!isInteractive && powerManager != null) {
+        screenWasAsleepAtStart = !isInteractive
+        screenWasLockedAtStart = keyguardManager?.isDeviceLocked == true ||
+            keyguardManager?.isKeyguardLocked == true
+
+        if (screenWasAsleepAtStart && powerManager != null) {
             runCatching {
                 val wakeLock = powerManager.newWakeLock(
                     PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
                     "AutoHotspot:QsAccessibilityWakeLock"
                 ).apply {
                     setReferenceCounted(false)
-                    acquire(GLOBAL_FSM_TIMEOUT_MS)
+                    acquire(LOCK_SCREEN_FSM_TIMEOUT_MS)
                 }
                 activeWakeLock = wakeLock
-                recordTrace("Step 1: Screen was asleep — acquired 5s brief WakeLock")
+                recordTrace("Step 1: Screen was asleep — acquired brief WakeLock (will re-lock after toggle)")
             }.onFailure { e ->
                 recordTrace("Step 1: WakeLock warning (${e.javaClass.simpleName})")
             }
@@ -730,23 +924,9 @@ class HotspotAccessibilityService : AccessibilityService() {
             recordTrace("Step 1: Screen is awake (isInteractive=true)")
         }
 
-        val isDeviceLocked = keyguardManager?.isDeviceLocked == true ||
-            keyguardManager?.isKeyguardLocked == true
-        if (isDeviceLocked) {
-            recordTrace("Step 1: Device is locked (Keyguard active) — aborting cleanly")
-            BluetoothMonitorService.appendLog(
-                title = "Accessibility Aborted (Device Locked)",
-                detail = "Screen is locked and Quick Settings Hotspot tile cannot be toggled while locked.",
-                isError = true
-            )
-            abortAndResetToIdle(
-                reason = "Aborted cleanly: device is locked and Quick Settings cannot be toggled",
-                dismissShade = false
-            )
-            return false
+        if (screenWasLockedAtStart) {
+            recordTrace("Step 1: Screen is locked — attempting Lock-Screen Quick Settings toggle & auto re-lock")
         }
-
-        return true
     }
 
     private fun inspectActiveWindowForHotspotTile() {
@@ -768,22 +948,22 @@ class HotspotAccessibilityService : AccessibilityService() {
             try {
                 val candidateRoots = mutableListOf<AccessibilityNodeInfo>()
 
-                // Primary: active window root (if not AutoHotspot's own window)
+                // Primary: active window root ONLY when it belongs to com.android.systemui
                 rootInActiveWindow?.let { activeRoot ->
                     allocatedNodes.add(activeRoot)
-                    if (!activeRoot.packageName?.toString().equals(packageName, ignoreCase = true)) {
+                    if (SecurityValidator.isAllowedSystemUiPackage(activeRoot.packageName?.toString())) {
                         candidateRoots.add(activeRoot)
                     }
                 }
 
-                // Fallback: interactive TYPE_SYSTEM windows (covers Xiaomi HyperOS Control Center,
-                // Samsung One UI Quick Panel, and Android 12–15 layered Quick Settings shades)
+                // Fallback: interactive TYPE_SYSTEM windows belonging strictly to com.android.systemui
+                // (covers Xiaomi HyperOS Control Center, Samsung One UI Quick Panel, and Android 12–15 QS shades)
                 runCatching {
                     windows.orEmpty().forEach { window ->
                         if (window.type == AccessibilityWindowInfo.TYPE_SYSTEM) {
                             window.root?.let { sysRoot ->
                                 allocatedNodes.add(sysRoot)
-                                if (!sysRoot.packageName?.toString().equals(packageName, ignoreCase = true)) {
+                                if (SecurityValidator.isAllowedSystemUiPackage(sysRoot.packageName?.toString())) {
                                     candidateRoots.add(sysRoot)
                                 }
                             }
@@ -1229,10 +1409,12 @@ class HotspotAccessibilityService : AccessibilityService() {
             mainHandler.removeCallbacks(globalTimeoutRunnable)
             mainHandler.removeCallbacks(circuitBreakerRunnable)
             mainHandler.removeCallbacks(dismissShadeRunnable)
+            mainHandler.removeCallbacks(wakeAndExpandRunnable)
+            mainHandler.removeCallbacks(lockScreenSwipeFallbackRunnable)
 
             if (shadeExpandedInSession) {
                 val backOk = performGlobalAction(GLOBAL_ACTION_BACK)
-                if (!backOk) {
+                if (!backOk && !screenWasLockedAtStart) {
                     performGlobalAction(GLOBAL_ACTION_HOME)
                     recordTrace("Step 6: Dismissed Quick Settings shade via GLOBAL_ACTION_HOME")
                 } else {
@@ -1243,6 +1425,22 @@ class HotspotAccessibilityService : AccessibilityService() {
 
             releaseWakeLockSafely()
 
+            val shouldRelock = shouldRelockAfterSession(
+                screenWasAsleepAtStart = screenWasAsleepAtStart,
+                screenWasLockedAtStart = screenWasLockedAtStart
+            )
+            if (shouldRelock) {
+                recordTrace("Step 6: Scheduling automatic screen re-lock (${POST_DISMISS_RELOCK_DELAY_MS}ms)")
+                mainHandler.removeCallbacks(relockScreenRunnable)
+                mainHandler.postDelayed(relockScreenRunnable, POST_DISMISS_RELOCK_DELAY_MS)
+            }
+
+            val finalMessage = if (success && shouldRelock && !message.contains("re-lock", ignoreCase = true)) {
+                "$message (screen re-locked)"
+            } else {
+                message
+            }
+
             val target = activeTarget ?: TargetHotspotState.TARGET_ON
             val callback = activeCallback
             transitionTo(FsmState.IDLE)
@@ -1251,6 +1449,9 @@ class HotspotAccessibilityService : AccessibilityService() {
             val traceSnapshot = currentTrace.toList()
             activeTarget = null
             activeCallback = null
+            screenWasAsleepAtStart = false
+            screenWasLockedAtStart = false
+            lockScreenSwipeAttempted = false
 
             callback?.invoke(
                 FsmExecutionResult(
@@ -1258,8 +1459,9 @@ class HotspotAccessibilityService : AccessibilityService() {
                     targetState = target,
                     clickedTile = clickedTile,
                     matchedLabel = matchedLabel,
-                    message = message,
-                    trace = traceSnapshot
+                    message = finalMessage,
+                    trace = traceSnapshot,
+                    relockedScreen = shouldRelock
                 )
             )
         }
@@ -1270,12 +1472,16 @@ class HotspotAccessibilityService : AccessibilityService() {
             if (currentState != FsmState.EXPANDING_QS && currentState != FsmState.FINDING_TILE) {
                 return
             }
-            val msg = "Circuit Breaker (3s): Hotspot tile not found on the first Quick Settings page. Place the Hotspot tile in your top Quick Settings tiles."
+            val msg = if (screenWasLockedAtStart) {
+                "Lock-screen Quick Settings tile not found (3.5s) — enable Control Center on Lock screen & place Hotspot on page 1. Queued instant retry on unlock."
+            } else {
+                "Circuit Breaker (3s): Hotspot tile not found on the first Quick Settings page. Place the Hotspot tile in your top Quick Settings tiles."
+            }
             Log.w(TAG, msg)
             recordTrace(msg)
             BluetoothMonitorService.appendLog(
-                title = "Quick Settings Tile Not Found (3s)",
-                detail = "Hotspot tile was not found on the first Quick Settings page. Edit Quick Settings and move Hotspot to the top.",
+                title = if (screenWasLockedAtStart) "Lock-Screen Tile Not Found" else "Quick Settings Tile Not Found (3s)",
+                detail = msg,
                 isError = true
             )
             abortAndResetToIdle(reason = msg, dismissShade = true)
@@ -1285,11 +1491,11 @@ class HotspotAccessibilityService : AccessibilityService() {
     private fun onGlobalTimeoutElapsed() {
         synchronized(fsmLock) {
             if (currentState == FsmState.IDLE) return
-            val msg = "Global FSM Timeout (5s) reached while in state $currentState — aborting safely."
+            val msg = "Global FSM Timeout reached while in state $currentState — aborting safely."
             Log.w(TAG, msg)
             recordTrace(msg)
             BluetoothMonitorService.appendLog(
-                title = "Accessibility FSM Timeout (5s)",
+                title = "Accessibility FSM Timeout",
                 detail = msg,
                 isError = true
             )
@@ -1302,11 +1508,13 @@ class HotspotAccessibilityService : AccessibilityService() {
             mainHandler.removeCallbacks(globalTimeoutRunnable)
             mainHandler.removeCallbacks(circuitBreakerRunnable)
             mainHandler.removeCallbacks(dismissShadeRunnable)
+            mainHandler.removeCallbacks(wakeAndExpandRunnable)
+            mainHandler.removeCallbacks(lockScreenSwipeFallbackRunnable)
 
             if (dismissShade && shadeExpandedInSession) {
                 transitionTo(FsmState.DISMISSING_QS)
                 val backOk = performGlobalAction(GLOBAL_ACTION_BACK)
-                if (!backOk) {
+                if (!backOk && !screenWasLockedAtStart) {
                     performGlobalAction(GLOBAL_ACTION_HOME)
                 }
                 shadeExpandedInSession = false
@@ -1314,6 +1522,15 @@ class HotspotAccessibilityService : AccessibilityService() {
             }
 
             releaseWakeLockSafely()
+
+            val shouldRelock = shouldRelockAfterSession(
+                screenWasAsleepAtStart = screenWasAsleepAtStart,
+                screenWasLockedAtStart = screenWasLockedAtStart
+            )
+            if (shouldRelock) {
+                mainHandler.removeCallbacks(relockScreenRunnable)
+                mainHandler.postDelayed(relockScreenRunnable, POST_DISMISS_RELOCK_DELAY_MS)
+            }
 
             val target = activeTarget ?: TargetHotspotState.TARGET_ON
             val callback = activeCallback
@@ -1323,6 +1540,9 @@ class HotspotAccessibilityService : AccessibilityService() {
             val traceSnapshot = currentTrace.toList()
             activeTarget = null
             activeCallback = null
+            screenWasAsleepAtStart = false
+            screenWasLockedAtStart = false
+            lockScreenSwipeAttempted = false
 
             callback?.invoke(
                 FsmExecutionResult(
@@ -1330,9 +1550,22 @@ class HotspotAccessibilityService : AccessibilityService() {
                     targetState = target,
                     clickedTile = false,
                     message = reason,
-                    trace = traceSnapshot
+                    trace = traceSnapshot,
+                    relockedScreen = shouldRelock
                 )
             )
+        }
+    }
+
+    private fun executeConditionalRelock() {
+        synchronized(fsmLock) {
+            if (currentState != FsmState.IDLE) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val locked = runCatching {
+                    performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+                }.getOrDefault(false)
+                Log.i(TAG, "Automatic post-toggle screen re-lock executed (success=$locked)")
+            }
         }
     }
 

@@ -183,7 +183,28 @@ class BluetoothMonitorService : LifecycleService() {
     private var disconnectDebounceJob: Job? = null
     private var hotspotPollingJob: Job? = null
     private var isReceiverRegistered = false
+    private var isUnlockReceiverRegistered = false
     private var lastAutoDisableErrorAtMs = 0L
+
+    @Volatile
+    private var pendingUnlockSyncTarget: Boolean? = null
+
+    private val userUnlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != Intent.ACTION_USER_PRESENT) return
+            val pendingTarget = pendingUnlockSyncTarget ?: return
+            pendingUnlockSyncTarget = null
+            lastAutoDisableErrorAtMs = 0L
+            appendLog(
+                title = "Screen Unlocked — Syncing Hotspot",
+                detail = "Retrying pending Hotspot ${if (pendingTarget) "ON" else "OFF"} immediately after unlock.",
+                isError = false
+            )
+            lifecycleScope.launch {
+                performInitialStateCheck()
+            }
+        }
+    }
 
     private val bluetoothManager: BluetoothManager? by lazy {
         getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -293,6 +314,7 @@ class BluetoothMonitorService : LifecycleService() {
         hotspotController = HotspotController(applicationContext)
         createNotificationChannel()
         registerBluetoothReceiver()
+        registerUserUnlockReceiver()
         startPeriodicStateSync()
     }
 
@@ -325,6 +347,7 @@ class BluetoothMonitorService : LifecycleService() {
         disconnectDebounceJob?.cancel()
         hotspotPollingJob?.cancel()
         unregisterBluetoothReceiver()
+        unregisterUserUnlockReceiver()
         _liveStatus.value = _liveStatus.value.copy(
             isServiceRunning = false,
             activeDebounceRemainingSec = null,
@@ -437,6 +460,7 @@ class BluetoothMonitorService : LifecycleService() {
 
         when (result) {
             is HotspotController.HotspotResult.Success -> {
+                pendingUnlockSyncTarget = null
                 preferencesRepository.setWasEnabledByAutomation(result.enabled)
                 _liveStatus.value = _liveStatus.value.copy(
                     isTargetBluetoothConnected = true,
@@ -470,6 +494,7 @@ class BluetoothMonitorService : LifecycleService() {
                 updateNotification("Setup required to start Hotspot")
             }
             is HotspotController.HotspotResult.RestrictedError -> {
+                pendingUnlockSyncTarget = true
                 _liveStatus.value = _liveStatus.value.copy(
                     isTargetBluetoothConnected = true,
                     isHotspotActive = hotspotController.isHotspotEnabled(),
@@ -542,6 +567,7 @@ class BluetoothMonitorService : LifecycleService() {
 
             when (result) {
                 is HotspotController.HotspotResult.Success -> {
+                    pendingUnlockSyncTarget = null
                     lastAutoDisableErrorAtMs = 0L
                     preferencesRepository.setWasEnabledByAutomation(false)
                     _liveStatus.value = _liveStatus.value.copy(
@@ -573,6 +599,7 @@ class BluetoothMonitorService : LifecycleService() {
                     )
                 }
                 is HotspotController.HotspotResult.RestrictedError -> {
+                    pendingUnlockSyncTarget = false
                     lastAutoDisableErrorAtMs = System.currentTimeMillis()
                     _liveStatus.value = _liveStatus.value.copy(
                         activeDebounceRemainingSec = null,
@@ -724,6 +751,24 @@ class BluetoothMonitorService : LifecycleService() {
         if (!isReceiverRegistered) return
         runCatching { unregisterReceiver(bluetoothConnectionReceiver) }
         isReceiverRegistered = false
+    }
+
+    private fun registerUserUnlockReceiver() {
+        if (isUnlockReceiverRegistered) return
+        val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
+        ContextCompat.registerReceiver(
+            this,
+            userUnlockReceiver,
+            filter,
+            ContextCompat.RECEIVER_EXPORTED
+        )
+        isUnlockReceiverRegistered = true
+    }
+
+    private fun unregisterUserUnlockReceiver() {
+        if (!isUnlockReceiverRegistered) return
+        runCatching { unregisterReceiver(userUnlockReceiver) }
+        isUnlockReceiverRegistered = false
     }
 
     private fun stopMonitoringAndSelf() {

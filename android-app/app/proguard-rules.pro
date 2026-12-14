@@ -7,3 +7,6 @@
 -keep class com.autohotspot.app.HotspotController$* { *; }
 -keep class com.autohotspot.app.SecurityValidator { *; }
 -keep class com.autohotspot.app.BootCompletedReceiver { *; }
+-keep class com.autohotspot.app.BankAppGuard { *; }
+-keep class com.autohotspot.app.BankAppGuard$* { *; }
+-keep class com.autohotspot.app.BankPauseTileService { *; }

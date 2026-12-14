@@ -13,10 +13,14 @@ import android.os.SystemClock
 object SecurityValidator {
 
     private val MAC_ADDRESS_REGEX = Regex("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+    private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
     private val CONTROL_CHARS_REGEX = Regex("[\\p{Cntrl}]")
     private val SOCKET_NAME_REGEX = Regex("^autohotspot_ipc_[a-f0-9]{16,32}$")
     private const val MAX_DEVICE_NAME_LENGTH = 64
+    private const val MAX_PACKAGE_NAME_LENGTH = 150
+    const val MAX_WATCHED_BANKING_PACKAGES = 50
     private const val MIN_TOGGLE_COOLDOWN_MS = 2_500L
+    const val SYSTEM_UI_PACKAGE = "com.android.systemui"
 
     private val TRUSTED_BLUETOOTH_ACTIONS = setOf(
         BluetoothDevice.ACTION_ACL_CONNECTED,
@@ -36,16 +40,38 @@ object SecurityValidator {
         return MAC_ADDRESS_REGEX.matches(address.trim())
     }
 
+    fun isValidPackageName(packageName: String?, ownPackageName: String = "com.autohotspot.app"): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        val clean = packageName.trim()
+        if (clean.length > MAX_PACKAGE_NAME_LENGTH) return false
+        if (clean.equals(ownPackageName, ignoreCase = true)) return false
+        return PACKAGE_NAME_REGEX.matches(clean)
+    }
+
+    /**
+     * Strict privacy allowlist for Accessibility UI-tree inspection:
+     * AutoHotspot may ONLY read node trees belonging to Android SystemUI (`com.android.systemui`),
+     * ensuring banking apps and all other user apps can never have their screen contents inspected.
+     */
+    fun isAllowedSystemUiPackage(packageName: String?): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        return packageName.trim().equals(SYSTEM_UI_PACKAGE, ignoreCase = true)
+    }
+
     fun isValidSocketName(name: String?): Boolean {
         if (name.isNullOrBlank()) return false
         return SOCKET_NAME_REGEX.matches(name)
     }
 
     fun sanitizeDeviceName(rawName: String?): String {
-        if (rawName.isNullOrBlank()) return "Unknown Bluetooth Device"
-        val cleaned = CONTROL_CHARS_REGEX.replace(rawName, "").trim()
-        if (cleaned.isEmpty()) return "Unknown Bluetooth Device"
-        return cleaned.take(MAX_DEVICE_NAME_LENGTH)
+        return sanitizeLabel(rawName, fallback = "Unknown Bluetooth Device", maxLen = MAX_DEVICE_NAME_LENGTH)
+    }
+
+    fun sanitizeLabel(raw: String?, fallback: String = "App", maxLen: Int = MAX_DEVICE_NAME_LENGTH): String {
+        if (raw.isNullOrBlank()) return fallback
+        val cleaned = CONTROL_CHARS_REGEX.replace(raw, "").trim()
+        if (cleaned.isEmpty()) return fallback
+        return cleaned.take(maxLen.coerceAtLeast(1))
     }
 
     fun redactMacAddress(address: String?): String {

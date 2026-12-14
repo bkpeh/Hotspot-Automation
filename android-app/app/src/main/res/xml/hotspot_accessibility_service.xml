@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Scoped strictly to com.android.systemui (Android Quick Settings / Control Center shade)
-    with flagRetrieveInteractiveWindows so TYPE_SYSTEM Quick Settings overlays are reliably
-    readable across Xiaomi HyperOS, Samsung One UI, Google Pixel, and Android 8–15.
+    Receives window state changes strictly for:
+      1. Auto-pausing Accessibility (disableSelf) the instant a user-selected Banking App opens
+         (checks ONLY event.packageName — zero UI content reading outside SystemUI).
+      2. Toggling the Mobile Hotspot Quick Settings tile inside com.android.systemui when active.
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
@@ -11,5 +12,4 @@
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
     android:description="@string/accessibility_service_description"
-    android:notificationTimeout="80"
-    android:packageNames="com.android.systemui" />
+    android:notificationTimeout="80" />

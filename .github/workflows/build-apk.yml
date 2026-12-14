@@ -27,9 +27,9 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Compile Debug APK (Directly Installable on Android)
+      - name: Run Unit & Security Tests, JaCoCo Coverage, and Compile APK
         working-directory: ./android-app
-        run: gradle assembleDebug --no-daemon
+        run: gradle testDebugUnitTest jacocoTestReport assembleDebug --no-daemon
 
       - name: Rename APK
         run: cp android-app/app/build/outputs/apk/debug/app-debug.apk AutoHotspot-debug.apk

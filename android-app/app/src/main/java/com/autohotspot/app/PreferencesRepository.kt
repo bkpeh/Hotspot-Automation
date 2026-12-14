@@ -36,6 +36,7 @@ data class AutoHotspotPreferences(
     val disconnectDebounceSeconds: Long = 5L,
     val wasEnabledByAutomation: Boolean = false,
     val setupBannerDismissed: Boolean = false,
+    val watchedBankingPackages: Set<String> = emptySet(),
     val isBuiltInAdbPaired: Boolean = false,
     val daemonSocketName: String = "",
     val daemonSessionToken: String = "",
@@ -58,6 +59,7 @@ class PreferencesRepository(private val context: Context) {
         const val PREF_ENABLE_ON_CONNECT = "enable_on_connect"
         const val PREF_DISABLE_ON_DISCONNECT = "disable_on_disconnect"
         const val PREF_DISCONNECT_DEBOUNCE_SEC = "disconnect_debounce_seconds"
+        const val PREF_WATCHED_BANK_PACKAGES = "watched_banking_packages"
     }
 
     private object Keys {
@@ -70,6 +72,7 @@ class PreferencesRepository(private val context: Context) {
         val DISCONNECT_DEBOUNCE_SECONDS = longPreferencesKey(PREF_DISCONNECT_DEBOUNCE_SEC)
         val WAS_ENABLED_BY_AUTOMATION = booleanPreferencesKey("was_enabled_by_automation")
         val SETUP_BANNER_DISMISSED = booleanPreferencesKey("setup_banner_dismissed")
+        val WATCHED_BANK_PACKAGES = stringSetPreferencesKey(PREF_WATCHED_BANK_PACKAGES)
         val BUILTIN_ADB_PAIRED = booleanPreferencesKey("builtin_adb_paired")
         val DAEMON_SOCKET_NAME = stringPreferencesKey("daemon_socket_name")
         val DAEMON_SESSION_TOKEN = stringPreferencesKey("daemon_session_token")
@@ -123,6 +126,12 @@ class PreferencesRepository(private val context: Context) {
                 disconnectDebounceSeconds = (prefs[Keys.DISCONNECT_DEBOUNCE_SECONDS] ?: 5L).coerceIn(1L, 60L),
                 wasEnabledByAutomation = prefs[Keys.WAS_ENABLED_BY_AUTOMATION] ?: false,
                 setupBannerDismissed = prefs[Keys.SETUP_BANNER_DISMISSED] ?: false,
+                watchedBankingPackages = (prefs[Keys.WATCHED_BANK_PACKAGES]
+                    ?: sharedPrefs.getStringSet(PREF_WATCHED_BANK_PACKAGES, emptySet()).orEmpty())
+                    .map { it.trim() }
+                    .filter { SecurityValidator.isValidPackageName(it, context.packageName) }
+                    .take(SecurityValidator.MAX_WATCHED_BANKING_PACKAGES)
+                    .toSet(),
                 isBuiltInAdbPaired = prefs[Keys.BUILTIN_ADB_PAIRED] ?: false,
                 daemonSocketName = validSocket,
                 daemonSessionToken = prefs[Keys.DAEMON_SESSION_TOKEN].orEmpty(),
@@ -216,6 +225,27 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setSetupBannerDismissed(dismissed: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[Keys.SETUP_BANNER_DISMISSED] = dismissed
+        }
+    }
+
+    fun getWatchedBankingPackagesSync(): Set<String> {
+        return sharedPrefs.getStringSet(PREF_WATCHED_BANK_PACKAGES, emptySet())
+            .orEmpty()
+            .map { it.trim() }
+            .filter { SecurityValidator.isValidPackageName(it, context.packageName) }
+            .take(SecurityValidator.MAX_WATCHED_BANKING_PACKAGES)
+            .toSet()
+    }
+
+    suspend fun setWatchedBankingPackages(packages: Set<String>) {
+        val clean = packages
+            .map { it.trim() }
+            .filter { SecurityValidator.isValidPackageName(it, context.packageName) }
+            .take(SecurityValidator.MAX_WATCHED_BANKING_PACKAGES)
+            .toSet()
+        sharedPrefs.edit().putStringSet(PREF_WATCHED_BANK_PACKAGES, clean).apply()
+        context.dataStore.edit { prefs ->
+            prefs[Keys.WATCHED_BANK_PACKAGES] = clean
         }
     }
 

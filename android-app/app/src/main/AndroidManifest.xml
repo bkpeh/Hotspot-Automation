@@ -8,13 +8,10 @@
         android:protectionLevel="signature" />
     <uses-permission android:name="com.autohotspot.app.permission.INTERNAL_CONTROL" />
 
-    <!-- Bank-Safe Just-In-Time Accessibility: toggles our own AccessibilityService ON for ~2s only during hotspot toggle -->
+    <!-- Optional Usage Access (normal Settings switch, zero Debugging/ADB) to detect when a banking app closes -->
     <uses-permission
-        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
-
-    <!-- Strictly loopback (127.0.0.1) for one-time phone-only Wireless Debugging self-grant on Android 11+ -->
-    <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Bluetooth Permissions (Legacy API 26-30 + Modern API 31+) -->
     <uses-permission
@@ -42,11 +39,20 @@
         android:name="android.hardware.bluetooth"
         android:required="true" />
 
+    <!-- Standard Android 11+ package visibility query so users can pick installed banking apps without QUERY_ALL_PACKAGES -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false"
         android:networkSecurityConfig="@xml/network_security_config"
+        android:usesCleartextTraffic="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -94,6 +100,19 @@
             android:exported="false"
             android:permission="com.autohotspot.app.permission.INTERNAL_CONTROL"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- Optional 1-Tap Quick Settings Tile to Pause / Re-enable Accessibility before opening banking apps -->
+        <service
+            android:name=".BankPauseTileService"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_foreground"
+            android:label="Bank Pause"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <!-- Boot Receiver restricted to system BOOT_COMPLETED permission -->
         <receiver

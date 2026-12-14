@@ -129,11 +129,8 @@ class HotspotController(private val context: Context) {
     }
 
     fun isAccessibilityEngineEnabled(): Boolean =
-        JustInTimeAccessibilityManager.hasWriteSecureSettings(context) ||
-            HotspotAccessibilityService.isAccessibilityServiceEnabled(context)
-
-    fun isBankSafeModeActive(): Boolean =
-        JustInTimeAccessibilityManager.hasWriteSecureSettings(context)
+        HotspotAccessibilityService.isAccessibilityServiceEnabled(context) ||
+            HotspotAccessibilityService.isServiceConnected()
 
     fun enableHotspot(forceUserTest: Boolean = false): HotspotResult {
         val trace = mutableListOf<String>()
@@ -165,81 +162,55 @@ class HotspotController(private val context: Context) {
         targetState: HotspotAccessibilityService.TargetHotspotState,
         trace: MutableList<String>
     ): HotspotResult {
-        val bankSafeActive = JustInTimeAccessibilityManager.hasWriteSecureSettings(context)
+        return try {
+            val accessibilityConnected = HotspotAccessibilityService.isServiceConnected()
+            val accessibilityEnabled = HotspotAccessibilityService.isAccessibilityServiceEnabled(context)
 
-        if (bankSafeActive) {
-            trace.add("Bank-Safe Mode: Enabling Accessibility on-demand (~2s)")
-            val fsmRes: HotspotAccessibilityService.FsmExecutionResult?
-            try {
-                if (!HotspotAccessibilityService.isServiceConnected()) {
-                    val bound = JustInTimeAccessibilityManager.enableTemporarilyAndAwaitBind(
-                        context = context,
-                        timeoutMs = 2_400L
-                    )
-                    if (!bound) {
-                        trace.add("Bank-Safe Mode: Accessibility service did not bind within 2.4s")
-                        return HotspotResult.RestrictedError(
-                            reason = "Bank-Safe Mode could not wake Accessibility service in time.",
-                            isXiaomiHyperOs = SecurityValidator.isXiaomiHyperOsDevice(),
-                            stageTrace = trace
-                        )
-                    }
-                    // Brief settle so SystemUI accessibility window bridge is ready
-                    Thread.sleep(150L)
-                }
-
-                fsmRes = HotspotAccessibilityService.executeToggleBlocking(targetState)
-            } finally {
-                // Always turn Accessibility OFF immediately so banking apps never see it active
-                JustInTimeAccessibilityManager.disableImmediately(context)
-                trace.add("Bank-Safe Mode: Accessibility turned OFF immediately")
+            if (!accessibilityEnabled && !accessibilityConnected) {
+                trace.add("HotspotAccessibilityService: Not enabled in Android Accessibility Settings")
+                return HotspotResult.PermissionRequired(
+                    missingPermission = "HotspotAccessibilityService",
+                    instructions = "Accessibility is paused or OFF. Open Setup and tap Enable on Step 2.",
+                    stageTrace = trace
+                )
             }
 
-            return mapFsmResult(fsmRes, targetState.targetEnabled, trace, bankSafeMode = true)
-        }
+            if (!accessibilityConnected) {
+                trace.add("HotspotAccessibilityService: Enabled in Settings, waiting for system service bind")
+                return HotspotResult.PermissionRequired(
+                    missingPermission = "HotspotAccessibilityService",
+                    instructions = "Accessibility service is binding — toggle AutoHotspot OFF and ON once in Accessibility Settings.",
+                    stageTrace = trace
+                )
+            }
 
-        // Standard mode (older Android 8–10 or before Bank-Safe Mode is configured)
-        val accessibilityConnected = HotspotAccessibilityService.isServiceConnected()
-        val accessibilityEnabled = HotspotAccessibilityService.isAccessibilityServiceEnabled(context)
-
-        if (!accessibilityEnabled && !accessibilityConnected) {
-            trace.add("HotspotAccessibilityService: Not enabled in Android Accessibility Settings")
-            return HotspotResult.PermissionRequired(
-                missingPermission = "HotspotAccessibilityService",
-                instructions = "Open Setup and enable Step 2 (Accessibility Engine) or Bank-Safe Mode.",
+            val fsmRes = HotspotAccessibilityService.executeToggleBlocking(targetState)
+            mapFsmResult(fsmRes, targetState.targetEnabled, trace)
+        } catch (t: Throwable) {
+            trace.add("HotspotController error: ${t.message ?: t.javaClass.simpleName}")
+            HotspotResult.RestrictedError(
+                reason = "Could not toggle hotspot: ${t.message ?: t.javaClass.simpleName}",
+                isXiaomiHyperOs = SecurityValidator.isXiaomiHyperOsDevice(),
                 stageTrace = trace
             )
         }
-
-        if (!accessibilityConnected) {
-            trace.add("HotspotAccessibilityService: Enabled in Settings, waiting for system service bind")
-            return HotspotResult.PermissionRequired(
-                missingPermission = "HotspotAccessibilityService",
-                instructions = "Accessibility service is binding — toggle AutoHotspot OFF and ON once in Accessibility Settings.",
-                stageTrace = trace
-            )
-        }
-
-        val fsmRes = HotspotAccessibilityService.executeToggleBlocking(targetState)
-        return mapFsmResult(fsmRes, targetState.targetEnabled, trace, bankSafeMode = false)
     }
 
     private fun mapFsmResult(
         fsmRes: HotspotAccessibilityService.FsmExecutionResult?,
         targetEnabled: Boolean,
-        trace: MutableList<String>,
-        bankSafeMode: Boolean
+        trace: MutableList<String>
     ): HotspotResult {
         if (fsmRes != null) {
             trace.addAll(fsmRes.trace)
             if (fsmRes.success) {
                 lastToggleElapsedRealtimeMs = SystemClock.elapsedRealtime()
                 updateKnownHotspotState(targetEnabled)
-                waitForHotspotState(targetEnabled = targetEnabled, timeoutMs = 1_200L)
+                runCatching { waitForHotspotState(targetEnabled = targetEnabled, timeoutMs = 1_200L) }
                 return HotspotResult.Success(
                     enabled = targetEnabled,
-                    engineUsed = if (bankSafeMode) "BankSafeJitAccessibility" else "HotspotAccessibilityService",
-                    message = if (bankSafeMode) "${fsmRes.message} (Bank-Safe OFF)" else fsmRes.message,
+                    engineUsed = "HotspotAccessibilityService",
+                    message = fsmRes.message,
                     stageTrace = trace
                 )
             } else {

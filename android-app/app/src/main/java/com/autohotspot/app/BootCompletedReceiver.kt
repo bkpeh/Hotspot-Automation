@@ -20,11 +20,13 @@ class BootCompletedReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val appCtx = context.applicationContext
-                val prefs = PreferencesRepository(appCtx).getSnapshot()
+                runCatching {
+                    val appCtx = context.applicationContext
+                    val prefs = PreferencesRepository(appCtx).getSnapshot()
 
-                if (prefs.isAutomationEnabled && prefs.targetDeviceAddress.isNotBlank()) {
-                    BluetoothTriggerService.start(appCtx)
+                    if (prefs.isAutomationEnabled && prefs.targetDeviceAddress.isNotBlank()) {
+                        BluetoothTriggerService.start(appCtx)
+                    }
                 }
             } finally {
                 pendingResult.finish()

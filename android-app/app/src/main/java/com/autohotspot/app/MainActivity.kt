@@ -44,11 +44,12 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -60,7 +61,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -141,8 +141,8 @@ class MainActivity : ComponentActivity() {
                     onToggleHotspotNow = viewModel::toggleHotspotNow,
                     onRunInternalTests = viewModel::runInternalSelfTests,
                     onClearLogs = viewModel::clearLogs,
-                    onGrantBankSafe = viewModel::grantBankSafeViaWirelessDebugging,
-                    onClearBankSafeMsg = viewModel::clearBankSafeStatusMessage,
+                    onLoadInstalledApps = viewModel::loadInstalledAppsForBankGuard,
+                    onToggleWatchedBankPackage = viewModel::toggleWatchedBankingPackage,
                     onPauseAccessibility = viewModel::pauseAccessibilityForBanking
                 )
             }
@@ -176,13 +176,13 @@ fun AutoHotspotOceanApp(
     onToggleHotspotNow: () -> Unit,
     onRunInternalTests: () -> Unit,
     onClearLogs: () -> Unit,
-    onGrantBankSafe: (String, String, String, () -> Unit) -> Unit,
-    onClearBankSafeMsg: () -> Unit,
+    onLoadInstalledApps: () -> Unit,
+    onToggleWatchedBankPackage: (String) -> Unit,
     onPauseAccessibility: () -> Unit
 ) {
     val context = LocalContext.current
     var currentPage by rememberSaveable { mutableStateOf(AppPage.SETUP) }
-    var showBankSafeDialog by rememberSaveable { mutableStateOf(false) }
+    var showBankGuardDialog by rememberSaveable { mutableStateOf(false) }
 
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -266,9 +266,9 @@ fun AutoHotspotOceanApp(
                                 HotspotAccessibilityService.openAppDetailsForRestrictedSettingsUnlock(context)
                             },
                             onRequestBatteryExemption = { requestIgnoreBatteryOptimizations(context) },
-                            onOpenBankSafeSetup = {
-                                onClearBankSafeMsg()
-                                showBankSafeDialog = true
+                            onOpenBankGuardSetup = {
+                                onLoadInstalledApps()
+                                showBankGuardDialog = true
                             }
                         )
                     }
@@ -287,6 +287,9 @@ fun AutoHotspotOceanApp(
                             uiState = uiState,
                             onRunInternalTests = onRunInternalTests,
                             onPauseAccessibility = onPauseAccessibility,
+                            onOpenAccessibilitySettings = {
+                                HotspotAccessibilityService.openAccessibilitySettings(context)
+                            },
                             onClearLogs = onClearLogs
                         )
                     }
@@ -296,20 +299,12 @@ fun AutoHotspotOceanApp(
             }
         }
 
-        if (showBankSafeDialog) {
-            BankSafeSetupDialog(
+        if (showBankGuardDialog) {
+            BankGuardPickerDialog(
                 uiState = uiState,
-                onOpenDeveloperOptions = { WirelessSecureGrantHelper.openDeveloperOptions(context) },
-                onGrant = { pairPort, pairCode, connectPort ->
-                    onGrantBankSafe(pairPort, pairCode, connectPort) {
-                        showBankSafeDialog = false
-                    }
-                },
-                onDismiss = {
-                    if (!uiState.isGrantingBankSafe) {
-                        showBankSafeDialog = false
-                    }
-                }
+                onOpenUsageAccess = { BankAppGuard.openUsageAccessSettings(context) },
+                onTogglePackage = onToggleWatchedBankPackage,
+                onDismiss = { showBankGuardDialog = false }
             )
         }
     }
@@ -419,10 +414,13 @@ private fun OceanCompactHotspotBar(
             horizontalArrangement = Arrangement.Center
         ) {
             if (isTestingHotspot) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
+                Text(
+                    text = "Working...",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = CyanHighlightLight,
-                    strokeWidth = 2.dp
+                    maxLines = 1,
+                    softWrap = false
                 )
             } else {
                 Icon(
@@ -455,12 +453,14 @@ private fun SetupSectionPage(
     onOpenAccessibilitySettings: () -> Unit,
     onOpenRestrictedSettingsUnlock: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
-    onOpenBankSafeSetup: () -> Unit
+    onOpenBankGuardSetup: () -> Unit
 ) {
     val btAndNotifReady = !uiState.missingRequirements.contains(MissingRequirement.BLUETOOTH_CONNECT) &&
         !uiState.missingRequirements.contains(MissingRequirement.POST_NOTIFICATIONS)
     val engineReady = !uiState.missingRequirements.contains(MissingRequirement.HOTSPOT_ENGINE)
     val batteryReady = !uiState.missingRequirements.contains(MissingRequirement.BATTERY_OPTIMIZATION)
+    val watchedCount = uiState.watchedBankingPackages.size
+    val bankGuardConfigured = watchedCount > 0
 
     OceanGlassCard {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -478,8 +478,8 @@ private fun SetupSectionPage(
                 stepNumber = "2",
                 title = "Accessibility Engine",
                 subtitle = when {
-                    uiState.isBankSafeModeActive -> "On-demand · OFF while idle"
                     uiState.isAccessibilityEnabled -> "Active"
+                    uiState.isPausedForBanking -> "Paused for ${uiState.pausedBankLabel.ifBlank { "banking" }}"
                     else -> "Toggle Hotspot automatically"
                 },
                 isDone = engineReady,
@@ -525,35 +525,42 @@ private fun SetupSectionPage(
                 onAction = onRequestBatteryExemption
             )
 
-            if (uiState.isWirelessDebuggingSupported) {
-                OceanHairlineDivider()
+            OceanHairlineDivider()
 
-                SetupStepRow(
-                    stepNumber = "4",
-                    title = "Bank-Safe Mode",
-                    subtitle = if (uiState.isBankSafeModeActive) {
-                        "Auto-OFF for banking apps"
-                    } else {
-                        "Auto-enable 2s only on toggle"
-                    },
-                    isDone = uiState.isBankSafeModeActive,
-                    onAction = onOpenBankSafeSetup
-                )
-            }
+            SetupStepRow(
+                stepNumber = "4",
+                title = "Banking App Guard",
+                subtitle = when {
+                    bankGuardConfigured && uiState.hasUsageAccess -> "Watching $watchedCount app(s) · Open & Close"
+                    bankGuardConfigured -> "Watching $watchedCount app(s) · Add Usage Access"
+                    else -> "Auto-pause when banking opens"
+                },
+                isDone = bankGuardConfigured && uiState.hasUsageAccess,
+                actionLabel = if (bankGuardConfigured) "Edit" else "Setup",
+                alwaysShowAction = true,
+                onAction = onOpenBankGuardSetup
+            )
         }
     }
 }
 
 @Composable
-private fun BankSafeSetupDialog(
+private fun BankGuardPickerDialog(
     uiState: AutoHotspotUiState,
-    onOpenDeveloperOptions: () -> Unit,
-    onGrant: (pairPort: String, pairCode: String, connectPort: String) -> Unit,
+    onOpenUsageAccess: () -> Unit,
+    onTogglePackage: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var pairCode by rememberSaveable { mutableStateOf("") }
-    var pairPort by rememberSaveable { mutableStateOf("") }
-    var connectPort by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
+
+    val filteredApps = if (query.isBlank()) {
+        uiState.installedApps
+    } else {
+        val q = query.trim().lowercase()
+        uiState.installedApps.filter {
+            it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+        }
+    }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = CyanHighlightMid,
@@ -573,7 +580,7 @@ private fun BankSafeSetupDialog(
         shape = RoundedCornerShape(20.dp),
         title = {
             Text(
-                text = "Bank-Safe Mode (1-Time)",
+                text = "Banking App Guard",
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold
             )
@@ -581,92 +588,136 @@ private fun BankSafeSetupDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = if (uiState.isXiaomiHyperOs) {
-                        "1. Turn ON Wireless debugging & USB debugging (Security settings) in Developer Options.\n2. Open Pair device with pairing code in split-screen.\n3. Enter the 6-digit code & port below."
-                    } else {
-                        "1. Turn ON Wireless debugging in Developer Options.\n2. Tap Pair device with pairing code in split-screen.\n3. Enter the 6-digit code & port below."
-                    },
+                    text = "Accessibility turns OFF automatically when a selected app opens, and prompts you to turn it back ON when you close it.",
                     fontSize = 12.sp,
                     color = TextSecondaryCyan,
-                    lineHeight = 17.sp
+                    lineHeight = 16.sp
                 )
 
-                OutlinedButton(
-                    onClick = onOpenDeveloperOptions,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, CyanHighlightMid),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CyanHighlightLight),
-                    modifier = Modifier.fillMaxWidth()
+                // Standard Android Usage Access switch (for close-detection prompt)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(GlassCardBg)
+                        .border(1.dp, GlassCardBorder, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(text = "Open Developer Options", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Usage Access",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimaryWhite
+                        )
+                        Text(
+                            text = if (uiState.hasUsageAccess) "Granted · Prompts on exit" else "Needed to prompt on bank exit",
+                            fontSize = 11.sp,
+                            color = if (uiState.hasUsageAccess) CyanHighlightLight else TextSecondaryCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (!uiState.hasUsageAccess) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = onOpenUsageAccess,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, CyanHighlightMid),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimaryWhite),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text(text = "Grant", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
 
                 OutlinedTextField(
-                    value = pairCode,
-                    onValueChange = { pairCode = it.filter { ch -> ch.isDigit() }.take(6) },
-                    label = { Text("6-Digit Pairing Code", fontSize = 12.sp) },
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Search banking apps", fontSize = 12.sp) },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                OutlinedTextField(
-                    value = pairPort,
-                    onValueChange = { pairPort = it.filter { ch -> ch.isDigit() }.take(5) },
-                    label = { Text("Pairing Port (e.g. 37123)", fontSize = 12.sp) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = connectPort,
-                    onValueChange = { connectPort = it.filter { ch -> ch.isDigit() }.take(5) },
-                    label = { Text("Connect Port (optional)", fontSize = 12.sp) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (uiState.bankSafeStatusMessage.isNotBlank()) {
-                    Text(
-                        text = uiState.bankSafeStatusMessage,
-                        fontSize = 12.sp,
-                        color = if (uiState.isBankSafeModeActive) CyanHighlightLight else CoralErrorLight
-                    )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 240.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (uiState.isLoadingApps && filteredApps.isEmpty()) {
+                        Text(
+                            text = "Loading installed apps...",
+                            fontSize = 12.sp,
+                            color = TextSecondaryCyan,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    } else if (filteredApps.isEmpty()) {
+                        Text(
+                            text = "No matching apps found.",
+                            fontSize = 12.sp,
+                            color = TextSecondaryCyan,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    } else {
+                        filteredApps.forEach { app ->
+                            val checked = uiState.watchedBankingPackages.contains(app.packageName)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onTogglePackage(app.packageName) }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { onTogglePackage(app.packageName) },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = CyanHighlightMid,
+                                        uncheckedColor = GlassCardBorder,
+                                        checkmarkColor = DeepNavyInk
+                                    )
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = app.label,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = TextPrimaryWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = app.packageName,
+                                        fontSize = 10.sp,
+                                        color = TextMutedBlue,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onGrant(pairPort, pairCode, connectPort) },
-                enabled = !uiState.isGrantingBankSafe && pairCode.length == 6 && pairPort.isNotBlank(),
+                onClick = onDismiss,
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = CyanHighlightMid,
                     contentColor = DeepNavyInk
                 )
             ) {
-                if (uiState.isGrantingBankSafe) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        color = DeepNavyInk,
-                        strokeWidth = 2.dp
-                    )
-                } else {
-                    Text(text = "Grant", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                enabled = !uiState.isGrantingBankSafe
-            ) {
-                Text(text = "Cancel", fontSize = 13.sp, color = TextSecondaryCyan)
+                Text(text = "Done", fontSize = 13.sp, fontWeight = FontWeight.Bold)
             }
         }
     )
@@ -678,6 +729,8 @@ private fun SetupStepRow(
     title: String,
     subtitle: String,
     isDone: Boolean,
+    actionLabel: String = "Enable",
+    alwaysShowAction: Boolean = false,
     onAction: () -> Unit
 ) {
     Row(
@@ -757,7 +810,7 @@ private fun SetupStepRow(
                 .height(36.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (isDone) {
+            if (isDone && !alwaysShowAction) {
                 Text(
                     text = "Ready",
                     fontSize = 12.sp,
@@ -779,7 +832,7 @@ private fun SetupStepRow(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     Text(
-                        text = "Enable",
+                        text = actionLabel,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -954,6 +1007,7 @@ private fun StatusAndLogsSectionPage(
     uiState: AutoHotspotUiState,
     onRunInternalTests: () -> Unit,
     onPauseAccessibility: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onClearLogs: () -> Unit
 ) {
     // Compact 3-Column Status Strip + 1-line latest event note
@@ -983,11 +1037,11 @@ private fun StatusAndLogsSectionPage(
                 CompactStatusCell(
                     label = "Engine",
                     value = when {
-                        uiState.isBankSafeModeActive -> "Bank-Safe"
                         uiState.isAccessibilityEnabled -> "Ready"
+                        uiState.isPausedForBanking -> "Paused"
                         else -> "Setup"
                     },
-                    highlight = uiState.isBankSafeModeActive || uiState.isAccessibilityEnabled,
+                    highlight = uiState.isAccessibilityEnabled,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -1004,7 +1058,7 @@ private fun StatusAndLogsSectionPage(
         }
     }
 
-    // Compact Logs Header with inline Pause (when non-Bank-Safe), Self-Test & Clear actions
+    // Compact Logs Header with inline Pause / Turn ON, Self-Test & Clear actions
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1022,7 +1076,7 @@ private fun StatusAndLogsSectionPage(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (!uiState.isBankSafeModeActive && uiState.isAccessibilityEnabled) {
+            if (uiState.isAccessibilityEnabled) {
                 TextButton(
                     onClick = onPauseAccessibility,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
@@ -1032,6 +1086,20 @@ private fun StatusAndLogsSectionPage(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = CoralErrorLight,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            } else {
+                TextButton(
+                    onClick = onOpenAccessibilitySettings,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        text = "Turn ON",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = CyanHighlightLight,
                         maxLines = 1,
                         softWrap = false
                     )

@@ -18,14 +18,15 @@ import prefsRepoRaw from '../../android-app/app/src/main/java/com/autohotspot/ap
 import hotspotControllerRaw from '../../android-app/app/src/main/java/com/autohotspot/app/HotspotController.kt?raw';
 import bluetoothTriggerServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BluetoothTriggerService.kt?raw';
 import hotspotAccessibilityServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/HotspotAccessibilityService.kt?raw';
-import justInTimeAccessibilityManagerRaw from '../../android-app/app/src/main/java/com/autohotspot/app/JustInTimeAccessibilityManager.kt?raw';
-import wirelessSecureGrantHelperRaw from '../../android-app/app/src/main/java/com/autohotspot/app/WirelessSecureGrantHelper.kt?raw';
+import bankAppGuardRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BankAppGuard.kt?raw';
+import bankPauseTileServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BankPauseTileService.kt?raw';
 import accessibilityXmlRaw from '../../android-app/app/src/main/res/xml/hotspot_accessibility_service.xml?raw';
 import monitorServiceRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BluetoothMonitorService.kt?raw';
 import bootReceiverRaw from '../../android-app/app/src/main/java/com/autohotspot/app/BootCompletedReceiver.kt?raw';
 import mainViewModelRaw from '../../android-app/app/src/main/java/com/autohotspot/app/MainViewModel.kt?raw';
 import mainActivityRaw from '../../android-app/app/src/main/java/com/autohotspot/app/MainActivity.kt?raw';
 import internalTestRaw from '../../android-app/app/src/test/java/com/autohotspot/app/AutoHotspotInternalTest.kt?raw';
+import securityTestRaw from '../../android-app/app/src/test/java/com/autohotspot/app/AutoHotspotSecurityTest.kt?raw';
 import setupGuideRaw from '../../android-app/SETUP_GUIDE.md?raw';
 import signingKeystoreB64Raw from '../../android-app/app/autohotspot-signing.keystore.b64?raw';
 
@@ -71,8 +72,8 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Run Internal JUnit Verification & Compile Play-Protect-Clean APK
-        run: gradle testDebugUnitTest assembleDebug --no-daemon
+      - name: Run Unit & Security Tests, JaCoCo Coverage, and Compile APK
+        run: gradle testDebugUnitTest jacocoTestReport assembleDebug --no-daemon
 
       - name: Rename APK
         run: cp app/build/outputs/apk/debug/app-debug.apk AutoHotspot-debug.apk
@@ -103,8 +104,8 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     filename: 'HotspotAccessibilityService.kt',
     relativePath: 'app/src/main/java/com/autohotspot/app/HotspotAccessibilityService.kt',
     language: 'kotlin',
-    layer: '2. Accessibility Automation Engine (5-State FSM)',
-    summary: 'Strict 5-state FSM (IDLE -> EXPANDING_QS -> FINDING_TILE -> TOGGLING -> DISMISSING_QS -> IDLE) with 5s global timeout, 3s tile search circuit breaker, screen wake lock / lock-screen guard, OEM label substring matching, and Play Protect clean SystemUI scoping.',
+    layer: '2. Accessibility Automation Engine (Lock-Screen 5-State FSM)',
+    summary: 'Strict 5-state FSM supporting black/locked-screen wake, top-right HyperOS Control Center swipe fallback, SystemUI-only UI tree isolation, and automatic GLOBAL_ACTION_LOCK_SCREEN re-lock.',
     content: hotspotAccessibilityServiceRaw,
     featuredInTabs: true,
   },
@@ -124,8 +125,18 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     relativePath: 'app/src/test/java/com/autohotspot/app/AutoHotspotInternalTest.kt',
     language: 'kotlin',
     layer: 'Automated Internal Verification Suite (JUnit 4)',
-    summary: 'Verifies Play Protect compliance, BluetoothTriggerService MAC validation, all 5 OEM Quick Settings tile labels, state inspection idempotency, 5-state FSM transitions, 3s circuit breaker, and locked-screen abort.',
+    summary: 'Verifies Play Protect compliance, BluetoothTriggerService MAC validation, all 5 OEM Quick Settings tile labels, state inspection idempotency, 5-state FSM transitions, 3s circuit breaker, HyperOS bounds/gesture fallback, and Banking App Guard transitions.',
     content: internalTestRaw,
+    featuredInTabs: true,
+  },
+  {
+    id: 'security-test',
+    filename: 'AutoHotspotSecurityTest.kt',
+    relativePath: 'app/src/test/java/com/autohotspot/app/AutoHotspotSecurityTest.kt',
+    language: 'kotlin',
+    layer: 'Automated Security Verification Suite (JUnit 4)',
+    summary: 'Verifies SystemUI-only Accessibility UI-tree privacy boundary, Android package-name injection resistance, MAC redaction, control-character sanitization, Bluetooth broadcast allowlist, anti-flap cooldown, and zero ADB/hidden-API classes.',
+    content: securityTestRaw,
     featuredInTabs: true,
   },
   {
@@ -133,29 +144,29 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     filename: 'hotspot_accessibility_service.xml',
     relativePath: 'app/src/main/res/xml/hotspot_accessibility_service.xml',
     language: 'xml',
-    layer: 'Scoped Accessibility Metadata (HyperOS + AOSP)',
-    summary: 'Scopes HotspotAccessibilityService strictly to android:packageNames="com.android.systemui" with flagRetrieveInteractiveWindows and canPerformGestures for Xiaomi HyperOS Control Center touch fallback.',
+    layer: 'Accessibility Metadata (HyperOS + Banking Guard)',
+    summary: 'Supports Xiaomi HyperOS Control Center touch fallback and instant package-name-only Banking App Guard auto-pause without reading non-SystemUI UI trees.',
     content: accessibilityXmlRaw,
     featuredInTabs: true,
   },
   {
-    id: 'jit-accessibility-manager',
-    filename: 'JustInTimeAccessibilityManager.kt',
-    relativePath: 'app/src/main/java/com/autohotspot/app/JustInTimeAccessibilityManager.kt',
+    id: 'bank-app-guard',
+    filename: 'BankAppGuard.kt',
+    relativePath: 'app/src/main/java/com/autohotspot/app/BankAppGuard.kt',
     language: 'kotlin',
-    layer: 'Bank-Safe Just-In-Time Coordinator (v3.3.0)',
-    summary: 'Keeps Accessibility completely OFF while idle so banking apps open normally; auto-enables HotspotAccessibilityService for ~2s only during a hotspot toggle and disables it immediately in finally.',
-    content: justInTimeAccessibilityManagerRaw,
+    layer: 'Banking App Guard (Zero Debugging · v3.4.0)',
+    summary: 'Auto-pauses Accessibility via disableSelf() the instant a chosen banking app opens, then watches UsageStatsManager only while paused to prompt a 1-tap Turn ON when you exit the banking app.',
+    content: bankAppGuardRaw,
     featuredInTabs: true,
   },
   {
-    id: 'wireless-secure-grant-helper',
-    filename: 'WirelessSecureGrantHelper.kt',
-    relativePath: 'app/src/main/java/com/autohotspot/app/WirelessSecureGrantHelper.kt',
+    id: 'bank-pause-tile',
+    filename: 'BankPauseTileService.kt',
+    relativePath: 'app/src/main/java/com/autohotspot/app/BankPauseTileService.kt',
     language: 'kotlin',
-    layer: 'Phone-Only Wireless Debugging Grant (Android 11+)',
-    summary: 'One-time localhost (127.0.0.1) Wireless Debugging pairing helper that grants WRITE_SECURE_SETTINGS permanently without a PC, including pure-Kotlin RSA/X.509 credentials and Xiaomi HyperOS guidance.',
-    content: wirelessSecureGrantHelperRaw,
+    layer: '1-Tap Quick Settings Bank Pause Tile',
+    summary: 'Android TileService letting you pause Accessibility in 1 swipe before opening strict banking apps and jump straight back to Accessibility Settings when done.',
+    content: bankPauseTileServiceRaw,
     featuredInTabs: true,
   },
   {
@@ -163,8 +174,8 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     filename: 'AndroidManifest.xml',
     relativePath: 'app/src/main/AndroidManifest.xml',
     language: 'xml',
-    layer: 'Bank-Safe Manifest (Loopback-Only Wireless Grant)',
-    summary: 'Declares WRITE_SECURE_SETTINGS and loopback-only INTERNET for one-time 127.0.0.1 Wireless Debugging pairing; zero external servers or telemetry.',
+    layer: '100% Offline Manifest (Zero Debugging / Zero INTERNET)',
+    summary: 'Declares zero INTERNET and zero WRITE_SECURE_SETTINGS; adds standard launcher <queries>, optional Usage Access, and BankPauseTileService.',
     content: manifestRaw,
     featuredInTabs: true,
   },
@@ -173,8 +184,8 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     filename: 'HotspotController.kt',
     relativePath: 'app/src/main/java/com/autohotspot/app/HotspotController.kt',
     language: 'kotlin',
-    layer: 'Hotspot Controller (Bank-Safe JIT + HyperOS)',
-    summary: 'Wraps HotspotAccessibilityService toggles with JustInTimeAccessibilityManager (auto-ON for ~2s, guaranteed OFF in finally when WRITE_SECURE_SETTINGS is granted).',
+    layer: 'Crash-Safe Hotspot Controller (Zero ADB / HiddenApiBypass)',
+    summary: 'Crash-hardened controller delegating Quick Settings tile toggling to HotspotAccessibilityService across Xiaomi HyperOS and AOSP.',
     content: hotspotControllerRaw,
     featuredInTabs: true,
   },
@@ -233,8 +244,8 @@ export const ANDROID_PROJECT_FILES: ProjectSourceFile[] = [
     filename: 'app/build.gradle.kts',
     relativePath: 'app/build.gradle.kts',
     language: 'kotlin',
-    layer: 'App Gradle Configuration (v3.3.0)',
-    summary: 'AndroidX + Jetpack Compose + libadb-android (localhost 127.0.0.1 Wireless Debugging grant) + dedicated V1+V2 publisher signing.',
+    layer: 'App Gradle Configuration (v3.5.0)',
+    summary: '100% pure AndroidX + Jetpack Compose build with JaCoCo coverage, zero ADB, zero Conscrypt, zero HiddenApiBypass, and dedicated V1+V2 publisher signing.',
     content: appGradleRaw,
     featuredInTabs: true,
   },

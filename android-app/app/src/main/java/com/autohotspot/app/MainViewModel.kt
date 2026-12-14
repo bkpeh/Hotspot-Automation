@@ -54,11 +54,13 @@ data class AutoHotspotUiState(
     val logs: List<BluetoothMonitorService.HotspotLogItem> = emptyList(),
     val isXiaomiHyperOs: Boolean = SecurityValidator.isXiaomiHyperOsDevice(),
     val isAndroid13OrNewer: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
-    val isWirelessDebuggingSupported: Boolean = WirelessSecureGrantHelper.isWirelessDebuggingSupported(),
     val isAccessibilityEnabled: Boolean = false,
-    val isBankSafeModeActive: Boolean = false,
-    val isGrantingBankSafe: Boolean = false,
-    val bankSafeStatusMessage: String = "",
+    val hasUsageAccess: Boolean = false,
+    val watchedBankingPackages: Set<String> = emptySet(),
+    val installedApps: List<BankAppGuard.LaunchableAppInfo> = emptyList(),
+    val isLoadingApps: Boolean = false,
+    val isPausedForBanking: Boolean = false,
+    val pausedBankLabel: String = "",
     val fsmState: HotspotAccessibilityService.FsmState = HotspotAccessibilityService.FsmState.IDLE,
     val missingRequirements: List<MissingRequirement> = emptyList()
 )
@@ -72,8 +74,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pairedDevices = MutableStateFlow<List<PairedBluetoothDevice>>(emptyList())
     private val _missingRequirements = MutableStateFlow<List<MissingRequirement>>(emptyList())
     private val _isTestingHotspot = MutableStateFlow(false)
-    private val _isGrantingBankSafe = MutableStateFlow(false)
-    private val _bankSafeStatusMessage = MutableStateFlow("")
+    private val _installedApps = MutableStateFlow<List<BankAppGuard.LaunchableAppInfo>>(emptyList())
+    private val _isLoadingApps = MutableStateFlow(false)
     private val _statusRefreshTick = MutableStateFlow(0)
 
     private val bondStateReceiver = object : BroadcastReceiver() {
@@ -92,36 +94,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private data class EngineAuxState(
         val isTesting: Boolean,
         val fsmState: HotspotAccessibilityService.FsmState,
-        val isGrantingBankSafe: Boolean,
-        val bankSafeStatusMessage: String
+        val installedApps: List<BankAppGuard.LaunchableAppInfo>,
+        val isLoadingApps: Boolean,
+        val bankGuard: BankAppGuard.BankGuardState
     )
 
     private val engineAuxFlow = combine(
         _isTestingHotspot,
         HotspotAccessibilityService.fsmStateFlow,
-        _isGrantingBankSafe,
-        _bankSafeStatusMessage,
-        _statusRefreshTick
-    ) { testing, fsmState, grantingBankSafe, bankSafeMsg, _ ->
+        _installedApps,
+        _isLoadingApps,
+        BankAppGuard.guardState
+    ) { testing, fsmState, apps, loadingApps, bankGuard ->
         EngineAuxState(
             isTesting = testing,
             fsmState = fsmState,
-            isGrantingBankSafe = grantingBankSafe,
-            bankSafeStatusMessage = bankSafeMsg
+            installedApps = apps,
+            isLoadingApps = loadingApps,
+            bankGuard = bankGuard
         )
     }
 
+    private val statusBundleFlow = combine(
+        BluetoothMonitorService.liveStatus,
+        _statusRefreshTick
+    ) { status, _ -> status }
+
     val uiState: StateFlow<AutoHotspotUiState> = combine(
         preferencesRepository.preferencesFlow,
-        BluetoothMonitorService.liveStatus,
+        statusBundleFlow,
         _pairedDevices,
         _missingRequirements,
         engineAuxFlow
     ) { prefs, serviceStatus, paired, missing, aux ->
-        val actualHotspotOn = hotspotController.isHotspotEnabled()
-        val bankSafeActive = JustInTimeAccessibilityManager.hasWriteSecureSettings(appContext)
-        val accessibilityReady = bankSafeActive ||
-            HotspotAccessibilityService.isAccessibilityServiceEnabled(appContext)
+        val actualHotspotOn = runCatching { hotspotController.isHotspotEnabled() }
+            .getOrDefault(serviceStatus.isHotspotActive)
+        val accessibilityReady = runCatching {
+            HotspotAccessibilityService.isAccessibilityServiceEnabled(appContext) ||
+                HotspotAccessibilityService.isServiceConnected()
+        }.getOrDefault(false)
+        val usageAccessReady = BankAppGuard.hasUsageAccess(appContext)
+
+        BankAppGuard.updateWatchedPackagesCache(prefs.watchedBankingPackages)
 
         AutoHotspotUiState(
             isAutomationEnabled = prefs.isAutomationEnabled,
@@ -140,11 +154,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             logs = serviceStatus.logs,
             isXiaomiHyperOs = SecurityValidator.isXiaomiHyperOsDevice(),
             isAndroid13OrNewer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
-            isWirelessDebuggingSupported = WirelessSecureGrantHelper.isWirelessDebuggingSupported(),
             isAccessibilityEnabled = accessibilityReady,
-            isBankSafeModeActive = bankSafeActive,
-            isGrantingBankSafe = aux.isGrantingBankSafe,
-            bankSafeStatusMessage = aux.bankSafeStatusMessage,
+            hasUsageAccess = usageAccessReady,
+            watchedBankingPackages = prefs.watchedBankingPackages,
+            installedApps = aux.installedApps,
+            isLoadingApps = aux.isLoadingApps,
+            isPausedForBanking = !accessibilityReady && aux.bankGuard.isPausedForBanking,
+            pausedBankLabel = aux.bankGuard.activeBankLabel,
             fsmState = aux.fsmState,
             missingRequirements = missing
         )
@@ -164,14 +180,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
         }
-        ContextCompat.registerReceiver(
-            appContext,
-            bondStateReceiver,
-            filter,
-            Manifest.permission.BLUETOOTH,
-            null,
-            ContextCompat.RECEIVER_EXPORTED
-        )
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                bondStateReceiver,
+                filter,
+                Manifest.permission.BLUETOOTH,
+                null,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        }
     }
 
     override fun onCleared() {
@@ -180,11 +198,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshPermissionsAndBondedDevices() {
-        JustInTimeAccessibilityManager.ensureDisabledWhileIdle(appContext)
         _statusRefreshTick.value += 1
         loadBondedBluetoothDevices()
         checkMissingRequirements()
         ensureAutomationRunning()
+    }
+
+    fun loadInstalledAppsForBankGuard() {
+        if (_isLoadingApps.value) return
+        viewModelScope.launch {
+            _isLoadingApps.value = true
+            try {
+                val apps = withContext(Dispatchers.IO) {
+                    BankAppGuard.loadLaunchableApps(appContext)
+                }
+                _installedApps.value = apps
+            } finally {
+                _isLoadingApps.value = false
+            }
+        }
+    }
+
+    fun toggleWatchedBankingPackage(packageName: String) {
+        viewModelScope.launch {
+            val current = preferencesRepository.getSnapshot().watchedBankingPackages.toMutableSet()
+            if (current.contains(packageName)) {
+                current.remove(packageName)
+            } else {
+                current.add(packageName)
+            }
+            preferencesRepository.setWatchedBankingPackages(current)
+            BankAppGuard.updateWatchedPackagesCache(current)
+            _statusRefreshTick.value += 1
+        }
     }
 
     private fun ensureAutomationRunning() {
@@ -199,12 +245,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!hasBtPermission) return
 
         viewModelScope.launch {
-            val snapshot = preferencesRepository.getSnapshot()
-            if (snapshot.targetDeviceAddress.isNotBlank() &&
-                !BluetoothMonitorService.liveStatus.value.isServiceRunning
-            ) {
-                preferencesRepository.setAutomationEnabled(true)
-                runCatching { BluetoothTriggerService.start(appContext) }
+            runCatching {
+                val snapshot = preferencesRepository.getSnapshot()
+                if (snapshot.targetDeviceAddress.isNotBlank() &&
+                    !BluetoothMonitorService.liveStatus.value.isServiceRunning
+                ) {
+                    preferencesRepository.setAutomationEnabled(true)
+                    BluetoothTriggerService.start(appContext)
+                }
             }
         }
     }
@@ -232,8 +280,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val accessibilityReady = JustInTimeAccessibilityManager.hasWriteSecureSettings(appContext) ||
-            HotspotAccessibilityService.isAccessibilityServiceEnabled(appContext)
+        val accessibilityReady = runCatching {
+            HotspotAccessibilityService.isAccessibilityServiceEnabled(appContext) ||
+                HotspotAccessibilityService.isServiceConnected()
+        }.getOrDefault(false)
         if (!accessibilityReady) {
             missing.add(MissingRequirement.HOTSPOT_ENGINE)
         }
@@ -262,32 +312,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val bluetoothManager = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        val bonded = bluetoothManager?.adapter?.bondedDevices.orEmpty()
-            .filter { SecurityValidator.isValidMacAddress(it.address) }
-            .map { device ->
-                PairedBluetoothDevice(
-                    name = SecurityValidator.sanitizeDeviceName(device.name),
-                    address = device.address.trim().uppercase()
-                )
-            }
-            .sortedBy { it.name.lowercase() }
+        val bonded = runCatching {
+            val bluetoothManager = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            bluetoothManager?.adapter?.bondedDevices.orEmpty()
+                .filter { SecurityValidator.isValidMacAddress(it.address) }
+                .map { device ->
+                    PairedBluetoothDevice(
+                        name = SecurityValidator.sanitizeDeviceName(device.name),
+                        address = device.address.trim().uppercase()
+                    )
+                }
+                .sortedBy { it.name.lowercase() }
+        }.getOrDefault(emptyList())
 
         _pairedDevices.value = bonded
     }
 
+    /**
+     * Crash-safe 1-tap manual Hotspot Toggle: runs entirely on Dispatchers.IO inside a full
+     * Throwable guard so tapping Turn ON / Turn OFF can never crash the app.
+     */
     fun toggleHotspotNow() {
         if (_isTestingHotspot.value) return
         viewModelScope.launch {
             _isTestingHotspot.value = true
             try {
-                val currentlyOn = hotspotController.isHotspotEnabled()
-                val result = withContext(Dispatchers.IO) {
-                    if (!currentlyOn) {
+                val (result, updatedHotspotOn) = withContext(Dispatchers.IO) {
+                    val currentlyOn = runCatching { hotspotController.isHotspotEnabled() }.getOrDefault(false)
+                    val toggleRes = if (!currentlyOn) {
                         hotspotController.enableHotspot(forceUserTest = true)
                     } else {
                         hotspotController.disableHotspot(forceUserTest = true)
                     }
+                    val afterOn = runCatching { hotspotController.isHotspotEnabled() }
+                        .getOrDefault(if (toggleRes is HotspotController.HotspotResult.Success) toggleRes.enabled else currentlyOn)
+                    toggleRes to afterOn
                 }
 
                 if (result is HotspotController.HotspotResult.Success) {
@@ -305,10 +364,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 BluetoothMonitorService.recordDiagnosticResult(
                     result = result,
-                    currentHotspotOn = hotspotController.isHotspotEnabled()
+                    currentHotspotOn = updatedHotspotOn
+                )
+            } catch (t: Throwable) {
+                BluetoothMonitorService.appendLog(
+                    title = "Hotspot Toggle Error",
+                    detail = t.message ?: t.javaClass.simpleName,
+                    isError = true
                 )
             } finally {
                 _isTestingHotspot.value = false
+                _statusRefreshTick.value += 1
             }
         }
     }
@@ -331,7 +397,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             BluetoothMonitorService.appendLog(
                 title = "Internal Self-Test: ${report.passedCount}/${report.totalCount} Passed",
                 detail = if (report.allPassed) {
-                    "Play Protect clean, BluetoothTriggerService & 5-state Accessibility FSM verified"
+                    "Offline clean package, BluetoothTriggerService & 5-state Accessibility FSM verified"
                 } else {
                     "One or more internal checks failed"
                 },
@@ -344,54 +410,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         BluetoothMonitorService.clearLogs()
     }
 
-    fun clearBankSafeStatusMessage() {
-        _bankSafeStatusMessage.value = ""
-    }
-
-    fun grantBankSafeViaWirelessDebugging(
-        pairPort: String,
-        pairCode: String,
-        connectPort: String,
-        onSuccess: () -> Unit
-    ) {
-        if (_isGrantingBankSafe.value) return
-        viewModelScope.launch {
-            _isGrantingBankSafe.value = true
-            _bankSafeStatusMessage.value = "Pairing locally on 127.0.0.1..."
-            try {
-                val result = WirelessSecureGrantHelper.grantWriteSecureSettings(
-                    context = appContext,
-                    pairingPortInput = pairPort,
-                    pairingCodeInput = pairCode,
-                    optionalConnectPortInput = connectPort
-                )
-                _bankSafeStatusMessage.value = result.message
-                BluetoothMonitorService.appendLog(
-                    title = if (result.success) "Bank-Safe Mode Enabled" else "Bank-Safe Setup Failed",
-                    detail = result.message,
-                    isError = !result.success
-                )
-                if (result.success) {
-                    refreshPermissionsAndBondedDevices()
-                    onSuccess()
-                }
-            } finally {
-                _isGrantingBankSafe.value = false
-            }
-        }
-    }
-
     fun pauseAccessibilityForBanking() {
-        val paused = JustInTimeAccessibilityManager.disableImmediately(appContext)
-        BluetoothMonitorService.appendLog(
-            title = if (paused) "Accessibility Paused (Bank Mode)" else "Accessibility Already OFF",
-            detail = if (paused) {
-                "Disabled for banking apps. Re-enable in Setup Step 2 when done."
-            } else {
-                "Accessibility service is already inactive."
-            },
-            isError = false
-        )
+        BankAppGuard.handleManualBankPause(appContext)
         refreshPermissionsAndBondedDevices()
     }
 
@@ -400,14 +420,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             preferencesRepository.setAutomationEnabled(enabled)
             if (enabled) {
                 BluetoothMonitorService.setManualInAppHotspotHold(false)
-                BluetoothTriggerService.start(appContext)
+                runCatching { BluetoothTriggerService.start(appContext) }
                 BluetoothMonitorService.appendLog(
                     title = "Auto-Hotspot Enabled",
                     detail = "BluetoothTriggerService listening for ACTION_ACL_CONNECTED / DISCONNECTED",
                     isError = false
                 )
             } else {
-                BluetoothTriggerService.stop(appContext)
+                runCatching { BluetoothTriggerService.stop(appContext) }
                 BluetoothMonitorService.appendLog(
                     title = "Auto-Hotspot Paused",
                     detail = "Background Bluetooth trigger stopped",
